@@ -18,7 +18,30 @@ function memo(rows, name, build) {
   return entry[name];
 }
 
-export const prId = (repo, number) => `${repo}\u0000${number}`;
+/**
+ * A map keyed on (repo, number) without building a string per key: one map per
+ * repo, keyed on the number.
+ */
+export class PRMap {
+  constructor() {
+    this.repos = new Map();
+  }
+  get(repo, number) {
+    return this.repos.get(repo)?.get(number);
+  }
+  has(repo, number) {
+    return this.repos.get(repo)?.has(number) ?? false;
+  }
+  set(repo, number, v) {
+    let m = this.repos.get(repo);
+    if (!m) this.repos.set(repo, (m = new Map()));
+    m.set(number, v);
+    return this;
+  }
+  *values() {
+    for (const m of this.repos.values()) yield* m.values();
+  }
+}
 
 export const hours = (from, to) => (Date.parse(to) - Date.parse(from)) / 1000 / 3600;
 
@@ -53,79 +76,136 @@ function firstByAuthor(list) {
 }
 
 export const prIndex = (rows) =>
-  memo(rows, "prIndex", ({ pull_requests: prs }) => new Map(prs.map((p) => [prId(p.repo, p.number), p])));
+  memo(rows, "prIndex", ({ pull_requests: prs }) => {
+    const m = new PRMap();
+    for (const p of prs) m.set(p.repo, p.number, p);
+    return m;
+  });
 
 export const firstPROf = (rows) => memo(rows, "firstPROf", ({ pull_requests: prs }) => firstByAuthor(prs));
 
 // Approvals are taken from the reviews alone, so a review whose PR row is
-// missing still counts.
+// missing still counts. Each PR's approvers are a flat [login, at, …] list, one
+// pair per human approver dated to their first approval. An approval with no
+// submitted_at keeps a null date (SQL's MIN over nulls); callers that need a
+// date skip it.
 const reviewFacts = (rows) =>
   memo(rows, "reviewFacts", ({ reviews }) => {
     const byId = prIndex(rows);
-    const approvers = new Map();
-    const firstReview = new Map();
-    const changed = new Set();
+    const approvers = new PRMap();
+    const firstReview = new PRMap();
+    const changed = new PRMap();
     for (const r of reviews) {
       if (isBot(r.author)) continue;
-      const id = prId(r.repo, r.pr_number);
-      if (r.state === "CHANGES_REQUESTED") changed.add(id);
-      if (r.submitted_at == null) continue;
+      const { repo, pr_number: n, submitted_at: at } = r;
+      if (r.state === "CHANGES_REQUESTED") changed.set(repo, n, true);
       if (r.state === "APPROVED") {
-        const k = `${id}\u0000${r.author}`;
-        const prev = approvers.get(k);
-        if (!prev) approvers.set(k, { id, login: r.author, at: r.submitted_at });
-        else if (r.submitted_at < prev.at) prev.at = r.submitted_at;
+        const list = approvers.get(repo, n);
+        if (!list) approvers.set(repo, n, [r.author, at]);
+        else {
+          let k = 0;
+          while (k < list.length && list[k] !== r.author) k += 2;
+          if (k === list.length) list.push(r.author, at);
+          else if (at != null && (list[k + 1] == null || at < list[k + 1])) list[k + 1] = at;
+        }
       }
-      const pr = byId.get(id);
+      if (at == null) continue;
+      const pr = byId.get(repo, n);
       if (pr && r.author !== pr.author) {
-        const prev = firstReview.get(id);
-        if (prev === undefined || r.submitted_at < prev) firstReview.set(id, r.submitted_at);
+        const prev = firstReview.get(repo, n);
+        if (prev === undefined || at < prev) firstReview.set(repo, n, at);
       }
     }
-    const approved = new Set();
-    for (const a of approvers.values()) approved.add(a.id);
-    return { approvers, firstReview, changed, approved };
+    return { approvers, firstReview, changed };
   });
 
 export const approvers = (rows) => reviewFacts(rows).approvers;
-export const approvedPRs = (rows) => reviewFacts(rows).approved;
+
+/** Calls fn(repo, number, login, at) once per approver per PR. */
+export function forEachApproval(rows, fn) {
+  for (const [repo, byNumber] of approvers(rows).repos) {
+    for (const [n, list] of byNumber) {
+      for (let k = 0; k < list.length; k += 2) fn(repo, n, list[k], list[k + 1]);
+    }
+  }
+}
+
+/** PRs with at least one dated human approval. */
+export const approvedPRs = (rows) =>
+  memo(rows, "approvedPRs", () => {
+    const all = approvers(rows);
+    return {
+      has(repo, n) {
+        const list = all.get(repo, n);
+        if (list) for (let k = 1; k < list.length; k += 2) if (list[k] != null) return true;
+        return false;
+      },
+    };
+  });
+
 export const firstReview = (rows) => reviewFacts(rows).firstReview;
 export const changesRequestedPRs = (rows) => reviewFacts(rows).changed;
 
-// The record shape `issueMetrics` folds, one per issue row and in the same
-// order, with the closer and fixer worked out once.
+const NONE = Object.freeze([]);
+
+// Label and login lists repeat the same few hundred names across every row, so
+// each name is kept once.
+function listReader() {
+  const seen = new Map();
+  return (text) => {
+    if (!text || text === "[]") return NONE;
+    const list = JSON.parse(text);
+    for (let k = 0; k < list.length; k++) {
+      const v = list[k];
+      const kept = seen.get(v);
+      if (kept === undefined) seen.set(v, v);
+      else list[k] = kept;
+    }
+    return list;
+  };
+}
+
+// The record shape `issueMetrics` folds, read through to the row so only the
+// parsed lists and the closer and fixer take memory of their own.
+class IssueRecord {
+  constructor(row, labels, assignees) {
+    this.row = row;
+    this.labels = labels;
+    this.assignees = assignees;
+    this.closer = closerOf(this);
+    this.fixer = fixerOf(this);
+  }
+  get repo() { return this.row.repo; }
+  get number() { return this.row.number; }
+  get author() { return this.row.author; }
+  get createdAt() { return this.row.created_at; }
+  get closedAt() { return this.row.closed_at; }
+  get state() { return this.row.state; }
+  get stateReason() { return this.row.state_reason; }
+  get comments() { return this.row.comments; }
+  get firstResponseAt() { return this.row.first_response_at; }
+  get firstResponder() { return this.row.first_responder; }
+  get responseUnknown() { return this.row.response_unknown === 1; }
+  get closedBy() { return this.row.closed_by; }
+  get closerKnown() { return this.row.closer_known === 1; }
+  get closedVia() {
+    const r = this.row;
+    return r.closed_via_kind
+      ? {
+          kind: r.closed_via_kind,
+          repo: r.closed_via_repo ?? null,
+          number: r.closed_via_number ?? null,
+          author: r.closed_via_author ?? null,
+        }
+      : null;
+  }
+}
+
+// One per issue row, in the same order.
 export const issueRecords = (rows) =>
-  memo(rows, "issueRecords", ({ issues }) =>
-    issues.map((r) => {
-      const i = {
-        repo: r.repo,
-        number: r.number,
-        author: r.author,
-        createdAt: r.created_at,
-        closedAt: r.closed_at,
-        state: r.state,
-        stateReason: r.state_reason,
-        labels: JSON.parse(r.labels || "[]"),
-        assignees: JSON.parse(r.assignees || "[]"),
-        comments: r.comments,
-        firstResponseAt: r.first_response_at,
-        firstResponder: r.first_responder,
-        responseUnknown: r.response_unknown === 1,
-        closedBy: r.closed_by,
-        closerKnown: r.closer_known === 1,
-        closedVia: r.closed_via_kind
-          ? {
-              kind: r.closed_via_kind,
-              repo: r.closed_via_repo ?? null,
-              number: r.closed_via_number ?? null,
-              author: r.closed_via_author ?? null,
-            }
-          : null,
-      };
-      i.closer = closerOf(i);
-      i.fixer = fixerOf(i);
-      return i;
-    }),
-  );
+  memo(rows, "issueRecords", ({ issues }) => {
+    const read = listReader();
+    return issues.map((r) => new IssueRecord(r, read(r.labels), read(r.assignees)));
+  });
 
 export const firstIssueOf = (rows) => memo(rows, "firstIssueOf", ({ issues }) => firstByAuthor(issues));

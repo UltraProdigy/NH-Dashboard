@@ -24,13 +24,12 @@ import {
 import { periodsFor } from "../periods.js";
 import {
   approvedPRs,
-  approvers as approversOf,
   bucketKey,
   changesRequestedPRs,
   firstPROf,
+  forEachApproval,
   firstReview as firstReviewOf,
   hours,
-  prId,
 } from "./derive.js";
 
 const DAY = 86_400_000;
@@ -91,9 +90,7 @@ export function analyticsFold(rows, now = Date.now()) {
   const dayFrom = isoBound(dayCutoff);
   const heatFrom = isoBound(now - HEATMAP_DAYS * DAY);
   const key = bucketKey;
-  const idOf = prId;
 
-  const approvers = approversOf(rows);
   const approved = approvedPRs(rows);
   const firstReview = firstReviewOf(rows);
   const changed = changesRequestedPRs(rows);
@@ -124,13 +121,12 @@ export function analyticsFold(rows, now = Date.now()) {
   const open = [];
 
   for (const p of prs) {
-    const id = idOf(p.repo, p.number);
     const human = !isBot(p.author);
     const merged = p.merged_at != null;
     const closedState = !merged && p.state === "CLOSED";
     const ended = merged ? p.merged_at : closedState ? (p.closed_at ?? p.updated_at) : null;
     const mergeH = merged ? hours(p.created_at, p.merged_at) : null;
-    const fr = firstReview.get(id);
+    const fr = firstReview.get(p.repo, p.number);
     const reviewH = fr === undefined ? null : hours(p.created_at, fr);
     const isFirst = human && firstOf.get(p.author) === p;
     const sized = p.additions != null;
@@ -189,8 +185,8 @@ export function analyticsFold(rows, now = Date.now()) {
       if (merged && inPeriod(p.merged_at, period)) {
         a.merged++;
         a.merge.push(mergeH);
-        if (approved.has(id)) a.approvedMerges++;
-        if (changed.has(id)) a.changedMerges++;
+        if (approved.has(p.repo, p.number)) a.approvedMerges++;
+        if (changed.has(p.repo, p.number)) a.changedMerges++;
       }
       if (closedState && inPeriod(x, period)) a.closed++;
       if (closedState && inPeriod(p.closed_at, period)) a.abandon.push(hours(p.created_at, p.closed_at));
@@ -215,13 +211,16 @@ export function analyticsFold(rows, now = Date.now()) {
   }
 
   const reviewers = new Map();
-  for (const a of approvers.values()) {
-    let r = reviewers.get(a.login);
-    if (!r) reviewers.set(a.login, (r = { login: a.login, n: periods.map(() => 0) }));
+  let approvals = 0;
+  forEachApproval(rows, (repo, n, login, at) => {
+    if (at == null) return;
+    approvals++;
+    let r = reviewers.get(login);
+    if (!r) reviewers.set(login, (r = { login, n: periods.map(() => 0) }));
     periods.forEach((period, i) => {
-      if (inPeriod(a.at, period)) r.n[i]++;
+      if (inPeriod(at, period)) r.n[i]++;
     });
-  }
+  });
 
   const authorList = [...authors.values()];
   const reviewerList = [...reviewers.values()];
@@ -316,7 +315,7 @@ export function analyticsFold(rows, now = Date.now()) {
     url: `https://github.com/${DEFAULT_ORG}/${p.repo}/pull/${p.number}`,
     ageDays: Math.floor((now - Date.parse(p.created_at)) / DAY),
     staleDays: p.updated_at ? Math.floor((now - Date.parse(p.updated_at)) / DAY) : null,
-    reviewed: firstReview.has(idOf(p.repo, p.number)),
+    reviewed: firstReview.has(p.repo, p.number),
   }));
 
   const backlogCounts = BACKLOG_BUCKETS.map((b) => ({ label: b.label, count: 0 }));
@@ -335,7 +334,7 @@ export function analyticsFold(rows, now = Date.now()) {
       merged: totals.merged,
       open: totals.open,
       closed: totals.closed,
-      approvals: approvers.size,
+      approvals,
       contributors: authors.size,
       repos: repoNames.size,
       firstPR,

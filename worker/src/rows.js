@@ -21,12 +21,10 @@ const COLUMNS = {
 
 export const LOADABLE = Object.keys(COLUMNS);
 
+// One table at a time, so only one response is in flight on top of the rows
+// already parsed.
 export async function loadRows(db, tables) {
   const out = {};
-  await Promise.all(
-    tables.map(async (t) => {
-      out[t] = (await db.prepare(`SELECT ${COLUMNS[t]} FROM ${t}`).all()).results;
-    }),
-  );
+  for (const t of tables) out[t] = (await db.prepare(`SELECT ${COLUMNS[t]} FROM ${t}`).all()).results;
   return out;
 }
