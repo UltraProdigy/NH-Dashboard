@@ -2,6 +2,22 @@ import { BOT_PATTERN } from "../../src/shared/contributor-rules.js";
 
 export const RELAY_NAME = "discord-relay";
 
+export const HOOKS = ["public", "admin"];
+export const hookOf = (name) => (name === "admin" ? "admin" : "public");
+
+export const MIRROR_REASONS = ["repos", "events", "actions", "senders", "bots", "branches"];
+const REASON_KIND = {
+  "repo excluded": "repos",
+  "event off": "events",
+  "event off for repo": "events",
+  "action off": "actions",
+  "action off for repo": "actions",
+  "sender excluded": "senders",
+  bot: "bots",
+  "not the default branch": "branches",
+};
+export const mirrorKind = (reason) => REASON_KIND[reason] ?? null;
+
 export const EMPTY_RULES = Object.freeze({
   repos: [],
   skipBots: false,
@@ -9,6 +25,7 @@ export const EMPTY_RULES = Object.freeze({
   pushBranches: "all",
   events: {},
   repoEvents: {},
+  mirror: Object.freeze({ on: true, skip: Object.freeze([]) }),
 });
 
 const NAME = /^[a-z][a-z0-9_]{0,59}$/;
@@ -47,6 +64,12 @@ export function normalizeEvents(raw) {
   return events;
 }
 
+export function normalizeMirror(raw) {
+  const m = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const skip = new Set(strings(m.skip));
+  return { on: m.on !== false, skip: MIRROR_REASONS.filter((k) => skip.has(k)) };
+}
+
 export function normalizeRules(raw) {
   const r = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const repoEvents = {};
@@ -62,6 +85,7 @@ export function normalizeRules(raw) {
     pushBranches: r.pushBranches === "default" ? "default" : "all",
     events: normalizeEvents(r.events),
     repoEvents,
+    mirror: normalizeMirror(r.mirror),
   };
 }
 
@@ -84,11 +108,29 @@ export function factsOf(event, payload = {}) {
   };
 }
 
+export const forcedToDefault = (payload) =>
+  payload?.forced === true &&
+  payload?.deleted !== true &&
+  typeof payload?.ref === "string" &&
+  Boolean(payload?.repository?.default_branch) &&
+  payload.ref === `refs/heads/${payload.repository.default_branch}`;
+
 const SEND = Object.freeze({ send: true, reason: null });
 const drop = (reason) => ({ send: false, reason });
 
-export function decider(raw) {
+export function decider(raw, hook = "public") {
   const rules = normalizeRules(raw);
+  const passes = rulesCheck(rules);
+  const admin = hookOf(hook) === "admin";
+  return (facts) => {
+    const { send, reason } = passes(facts);
+    if (send) return { to: admin ? "admin" : "public", reason: null };
+    if (admin || !rules.mirror.on || rules.mirror.skip.includes(mirrorKind(reason))) return { to: null, reason };
+    return { to: "admin", reason };
+  };
+}
+
+function rulesCheck(rules) {
   const excluded = new Set(rules.repos.map((r) => r.toLowerCase()));
   const senders = new Set(rules.senders.map((s) => s.toLowerCase()));
   const overrides = new Map(Object.entries(rules.repoEvents).map(([repo, o]) => [repo.toLowerCase(), o.events]));
