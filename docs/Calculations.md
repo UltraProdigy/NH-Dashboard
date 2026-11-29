@@ -640,6 +640,15 @@ padded.
 
 `src/panels/contributors.js`; active days in `src/panels/activeDays.js`.
 
+Served from `worker/src/folds/contributors.js`, which computes every figure in
+JS from the `pull_requests`, `reviews` and `issues` rows the recompute reads
+once, taking approvals from the shared approver lists in
+`worker/src/folds/derive.js`. `worker/src/panels/contributors.js` is the same
+panel in SQL, kept as the reference: `worker/test/read-once.parity.test.js`
+requires byte-identical JSON on the production export. The fold follows the
+SQL: window bounds keep their milliseconds, and an approval without a
+`submitted_at` still counts towards the all-time total.
+
 ### Per-window counts
 
 | Field | Counted when | Dated by |
@@ -917,6 +926,13 @@ keeps a full drilldown.
 `medianMergeHours` use the analytics arithmetic, and agree with it exactly on
 opened, merged, closed, approvals and the open PR total.
 
+Served from `worker/src/folds/repos.js`, computed in JS from the rows the
+recompute reads once, with approvals from the shared approver lists in
+`worker/src/folds/derive.js`. `worker/src/panels/repos.js` is the same panel in
+SQL, kept as the reference and held byte-identical by
+`worker/test/read-once.parity.test.js`. *Unreviewed open PRs* follows the SQL:
+any review with a `submitted_at` counts, a bot's or the author's included.
+
 ### Last activity and lifecycle
 
 On screen: *Last activity*, *Lifecycle*, *Rung*
@@ -984,6 +1000,15 @@ On screen: *Authors*, *Reviewers*
 
 `src/panels/drilldown.js`; one record per contributor and per repo. The PR
 window summary uses the analytics arithmetic, so repos roll up into the org.
+
+The picker index, coverage counts and schema keys are served from
+`worker/src/folds/drilldown.js`, computed in JS from the rows the recompute
+reads once (the shared approver lists, PR index and issue records in
+`worker/src/folds/derive.js`). `worker/src/panels/drilldown.js` is the same
+index in SQL, kept as the reference and held byte-identical by
+`worker/test/read-once.parity.test.js`, which also adds a synthetic PR to prove
+a login that is only a review requestee or only an assignee still gets a row.
+The per-subject payloads are unchanged.
 
 ### `people` and `reviewers` depend on the subject
 
@@ -1638,7 +1663,13 @@ On screen: *Managed labels*, *Sync status*, *Repo labels*, *Unmanaged labels*
 (the Labels page)
 
 `src/shared/label-sync/plan.js` (the planner), `worker/src/panels/label-sync.js`
-(`labelSync`), and `facetRows` in `worker/src/search.js` (`labelUsage`).
+(`labelSync`), and `worker/src/folds/facets.js` (`labelUsage`, with the search
+pickers), computed in JS from the rows the recompute reads once. `facetRows` in
+`worker/src/search.js` is the same pass in SQL, kept as the reference and as the
+fallback when the cache row is missing; `worker/test/read-once.parity.test.js`
+holds the two byte-identical. Where SQL did the ordering (picker ties, the order
+repos and labels first appear in `labelUsage`) the fold orders by UTF-8 bytes,
+as SQLite does.
 
 ### What the nightly run does to a repo
 
@@ -2260,6 +2291,7 @@ Add an entry when a definition changes, not when data moves. Newest first.
 
 | Date | Metric | Change |
 |---|---|---|
+| 2026-11-29 | Repo Activity, Contributor Activity, search pickers, label usage, drilldown picker index | Computed in JS from the same single read of `pull_requests`, `reviews` and `issues` the PR and Issue Analytics folds use, instead of their own ~40 SQL queries. No figure moves: each is byte-identical to its SQL panel on the production export, at two clocks and with repos excluded. See **Repo activity metrics**, **Contributor metrics**, **Drilldown metrics** and **Label metrics**. |
 | 2026-11-29 | Issue Analytics (every figure) | Computed in JS from one read of `issues` instead of ~44 SQL queries, sharing the parsed issue records and first-issue map with later folds. No figure moves: the output is byte-identical to the SQL panel on the production export, at two clocks and with repos excluded. See **Issue metrics**. |
 | 2026-11-29 | PR Analytics (every figure) | Computed in JS from one read of `pull_requests` and `reviews` instead of ~37 SQL queries. No figure moves: the output is byte-identical to the SQL panel on the production export, at two clocks and with repos excluded. See **Pull request metrics**. |
 | 2026-11-28 | Permission levels | Moderate added between triage and write. Grants at moderate used to read as unknown (`?`) and rank below read; they now rank above triage. See **Levels**. |

@@ -531,40 +531,56 @@ rows, and they are harmless.
 
 A panel in `PANELS` with `fold` instead of `fn` doesn't query D1 itself. The
 first one due in a run calls `loadRows` (`worker/src/rows.js`), which reads the
-tables in its `reads` with one `SELECT` each, and every fold panel in that run
-shares the result. The rows are dropped once the last fold panel has run.
+tables in its `reads` with one `SELECT` each, one table at a time, and every
+fold panel in that run shares the result. The rows are dropped once the last
+fold panel has run.
 
-Folded so far:
+Every hourly panel is folded:
 
-| Panel | Reads | Rows per build | SQL version read |
-|---|---|---|---|
-| `analytics` | `pull_requests`, `reviews` | ~79k | ~6.1M |
-| `issues` | `issues` | ~28k | ~4.3M |
+| Panel | Reads | SQL version read |
+|---|---|---|
+| `analytics` | `pull_requests`, `reviews` | ~6.1M |
+| `issues` | `issues` | ~4.3M |
+| `repos` | `pull_requests`, `reviews`, `issues` | ~0.98M |
+| `drilldown` (index only) | `pull_requests`, `reviews`, `issues` | ~0.80M |
+| `facets` (and `labelUsage`) | `pull_requests`, `issues` | ~0.43M |
+| `contributors` | `pull_requests`, `reviews`, `issues` | ~0.27M |
 
-The rest of the heavy panels are to follow, one at a time.
+Together they read each of the three tables once, ~107k rows an hour on the
+export, where the SQL versions read ~12.9M.
+
+The drilldown index was folded rather than filtered at serve time: filtering
+would still leave its SQL reading ~0.8M rows every hour, and the fold needed
+nothing but two more pull request columns and the shared maps.
 
 - **Excluded repos.** `loadRows` goes through the scoped handle, so a fold never
   sees an excluded repo.
 - **Shared derived maps.** Numbers more than one fold needs (the PR index, each
   PR's first human review, approvers, PRs with changes requested, each author's
   first PR and first issue, the parsed issue records with closer and fixer) come
-  from `worker/src/folds/derive.js`. Each is built the first time a fold asks
+  from `worker/src/folds/derive.js`. PR-keyed maps are a `PRMap` (one map per
+  repo, keyed on the number, so no string per key), each PR's approvers are a
+  flat `[login, at, …]` list walked with `forEachApproval`, and an issue record
+  reads through to its row, keeping only the parsed labels and assignees (label
+  names shared across rows), closer and fixer. Each is built the first time a fold asks
   for it and cached on the rows object, so the second fold gets the same map
   and a filtered view of the rows gets its own. None of them depend on the
   clock. A fold that needs one of these must use it rather than build its own.
 - **Memory.** Measured on the export, as JSON-shaped rows (what D1 hands back),
-  not node:sqlite objects:
+  not node:sqlite objects, with `--expose-gc`:
 
   | | Size |
   |---|---|
-  | On the wire, all three tables | ~32 MB (PRs 10.7, reviews 5.4, issues 15.5) |
-  | Parsed rows held for the run | ~38 MB |
-  | Derived maps held for the run | ~21 MB (issue records 9.5, review facts 7.2, PR index 3.9) |
-  | Smallest heap that loads the three tables and runs both folds | ~84 MB |
+  | On the wire | PRs 14.0 MB, reviews 5.7, issues 16.3 |
+  | Parsed rows held for the run | ~44 MB (PRs 17.6, reviews 7.7, issues 18.6) |
+  | Derived maps held for the run | ~9 MB (review facts 3.8, issue records 3.6, PR index 1.5, first PR/issue 0.3) |
+  | Smallest heap that loads the three tables and runs all six folds | ~74 MB |
 
-  That leaves room under the Worker's 128 MB, but it is just past ~80 MB, the
-  point at which to start trimming columns or derived maps. Measure again with every panel added, since the rows
-  and derived maps for every fold panel are held together.
+  Loading the tables at once instead of in turn put the peak at ~92 MB, because
+  every response was in hand before any was parsed. Before the maps were
+  trimmed they held ~22 MB, and two folds needed ~83 MB. ~80 MB is the point at
+  which to look again; the next lever is the issue `title` column, which only
+  triage and *Most discussed* use.
 - **Columns.** `COLUMNS` in `rows.js` lists what each table loads. A fold that
   needs another column adds it there.
 - **Parity.** `npm run test:parity:read-once` runs the SQL panel and the fold
@@ -576,7 +592,9 @@ The rest of the heavy panels are to follow, one at a time.
 Converting a panel: write `worker/src/folds/<panel>.js` from the SQL panel's
 rules and the maps in `derive.js` (add a map there if a second fold will need
 it), add any columns it needs to `COLUMNS`, switch its `PANELS` entry from
-`fn` to `fold`, add it to the parity test, and lower `BUDGET.fullBuild`.
+`fn` to `fold`, add it to the parity test, and lower `BUDGET.fullBuild`. The
+SQL a fold mirrors sometimes orders rows itself; match it with `byBytes` from
+`worker/src/folds/facets.js` (UTF-8 byte order), not `<`.
 
 **The drilldown is the one panel whose tint is not decided by the panel alone.**
 It arrives in two pieces — an index once per session and one payload per subject
@@ -646,7 +664,7 @@ time takes many minutes.
 
 | Measured | On the export (2026-11-29) | Budget |
 |---|---|---|
-| A forced full build | ~2.76M (7.05M before issues was folded, 13.08M before analytics) | 3M |
+| A forced full build | ~277k (2.76M before repos, contributors, facets and the drilldown index were folded, 13.08M before analytics) | 300k |
 | A clean cron tick | 26 | 100 |
 | The instant refresh for a `pull_request` delivery | ~4.4k | 5k |
 | `/api/search/facets` once the cache is built | 1 | 10 |
@@ -3931,9 +3949,10 @@ it is a broken control, so the store answers instead. `DISTINCT` does the
 de-duplication, which is also why a label carried by nine repos appears once
 rather than nine times.
 
-The three scans read about 382k rows, so the lists are built by the recompute
-as the `facets` panel, hourly like the other heavy panels, and the route serves
-that cached blob. A Find visit costs one row read instead of 382k. A repo,
+Counted in SQL that was three scans of about 382k rows, so the lists are built
+by the recompute as the `facets` panel, hourly like the other heavy panels,
+folded from the rows the recompute already loads (see **Folded panels**), and
+the route serves that cached blob. A Find visit costs one row read. A repo,
 author or label seen for the first time can take up to an hour to appear in a
 picker. If the cache has no `facets` row yet (a fresh database, before the
 first tick), the route runs the live query instead. It is still its own route
