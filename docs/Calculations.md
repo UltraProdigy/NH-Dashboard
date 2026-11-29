@@ -395,7 +395,17 @@ limit) and warns at build. Past that, counts are floors.
 
 ## Pull request metrics
 
-`src/panels/analytics.js`, over the PR store.
+Served from `worker/src/folds/analytics.js`, which computes every figure in JS
+from the `pull_requests` and `reviews` rows the recompute reads once (see
+`worker/src/rows.js`). `worker/src/panels/analytics.js` is the same panel in
+SQL, kept as the reference: `worker/test/read-once.parity.test.js` requires the
+two to produce byte-identical JSON on the production export.
+`src/panels/analytics.js` is the old Node build over the PR store; where it
+differs it is noted below.
+
+Where the SQL and the fold have to agree on a detail, the fold follows the SQL:
+approvals and active reviewers count reviews whose PR row is missing, and
+*Needed changes first* has no self-exclusion.
 
 ### Totals (all time)
 
@@ -566,8 +576,8 @@ Over PRs with `state = OPEN` and no `mergedAt`; not windowed.
 | `buckets` | by `ageDays`, shared buckets |
 | `oldest` | 25 highest `ageDays` |
 
-Whole-day ages tie often: SQL breaks ties by `createdAt`, then `repo#number`;
-Node leaves store order. The parity test compares ages, not identities.
+Whole-day ages tie often, so the list is ordered by `createdAt`, then repo,
+then PR number. The old Node build leaves ties in store order.
 
 ### Time series buckets
 
@@ -2237,6 +2247,7 @@ Add an entry when a definition changes, not when data moves. Newest first.
 
 | Date | Metric | Change |
 |---|---|---|
+| 2026-11-29 | PR Analytics (every figure) | Computed in JS from one read of `pull_requests` and `reviews` instead of ~37 SQL queries. No figure moves: the output is byte-identical to the SQL panel on the production export, at two clocks and with repos excluded. See **Pull request metrics**. |
 | 2026-11-28 | Permission levels | Moderate added between triage and write. Grants at moderate used to read as unknown (`?`) and rank below read; they now rank above triage. See **Levels**. |
 | 2026-11-28 | Last active, inactive, back, member since, team review requests | New, for the Team Management page. No existing figure moves. Last active is the newest of six stored acts and the newest webhook delivery; inactive is 365 days or more, back is under 30; member since only reaches back to when team history started. See **Team Management**. |
 | 2026-11-24 | Custom Properties counts | New, for the Custom Properties page. No existing figure moves. Archived repos are left out; a multi-select repo counts once under each of its values; staged changes count as applied in the cross-tab and filters. See **Custom Properties**. |

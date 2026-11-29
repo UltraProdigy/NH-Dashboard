@@ -502,7 +502,7 @@ A few rules sit on top of that:
 
 - **The heavy six are rebuilt at most once an hour.** `analytics`, `issues`,
   `repos`, `contributors`, `drilldown` and `facets` carry `hourly: true` in
-  `PANELS`. They are 11.8M of the 12M rows a full build reads, and they chart
+  `PANELS`. They are most of the rows a full build reads, and they chart
   months and years or feed a picker, so a ten-minute cadence buys nothing
   anyone can see. A written table
   holds them until they are 55 minutes old rather than 60, because a tick lands
@@ -526,6 +526,35 @@ A few rules sit on top of that:
 
 `dirty` and `dirty_subjects` are no longer read. Production D1 still has both
 rows, and they are harmless.
+
+### Folded panels
+
+A panel in `PANELS` with `fold` instead of `fn` doesn't query D1 itself. The
+first one due in a run calls `loadRows` (`worker/src/rows.js`), which reads the
+tables in its `reads` with one `SELECT` each, and every fold panel in that run
+shares the result. The rows are dropped once the last fold panel has run.
+
+`analytics` is the first. It reads `pull_requests` and `reviews` once, about
+79k rows, where its SQL version read ~6.1M. The rest of the heavy panels are to
+follow, one at a time.
+
+- **Excluded repos.** `loadRows` goes through the scoped handle, so a fold never
+  sees an excluded repo.
+- **Memory.** The two tables are ~16 MB as D1 returns them and ~22 MB once
+  parsed. The fold itself peaks around 24 MB more, short-lived. That is well
+  under the Worker's 128 MB, but measure again as more panels fold, since the
+  rows for every fold panel are held together.
+- **Columns.** `COLUMNS` in `rows.js` lists what each table loads. A fold that
+  needs another column adds it there.
+- **Parity.** `npm run test:parity:read-once` runs the SQL panel and the fold
+  on the same database at the same clock and requires the JSON to be
+  byte-identical. It runs at the export's own clock, 400 days earlier, and
+  with the three busiest repos excluded. The SQL panel file stays as that
+  reference until every heavy panel is folded and production agrees.
+
+Converting a panel: write `worker/src/folds/<panel>.js` from the SQL panel's
+rules, add any columns it needs to `COLUMNS`, switch its `PANELS` entry from
+`fn` to `fold`, add it to the parity test, and lower `BUDGET.fullBuild`.
 
 **The drilldown is the one panel whose tint is not decided by the panel alone.**
 It arrives in two pieces — an index once per session and one payload per subject
@@ -586,23 +615,38 @@ The topbar shows the oldest time among the cards on screen in each tier.
 ### Rows-read budget
 
 D1 bills on rows read, and a query that quietly starts scanning full history
-looks fine in every other test. `npm run test:rows-read` loads `worker/seed.sql`
-into local D1 through wrangler's `getPlatformProxy`, sums the `meta.rows_read`
-each query reports, and fails when any of these goes over its budget:
+looks fine in every other test. `npm run test:rows-read` loads `worker/seed.sql`,
+or `worker/prod.sql` when there's no seed, into local D1 through wrangler's
+`getPlatformProxy`, sums the `meta.rows_read` each query reports, and fails
+when any of these goes over its budget. The data is written straight into local
+D1's database file, because sending an export through the proxy a batch at a
+time takes many minutes.
 
-| Measured | On the seed | Budget |
+| Measured | On the export (2026-11-29) | Budget |
 |---|---|---|
-| A forced full build | ~11.8M | 13M |
-| A clean cron tick | 17 | 100 |
-| The instant refresh for a `pull_request` delivery | ~2.8k | 5k |
+| A forced full build | ~7.05M (13.08M before analytics was folded) | 7.5M |
+| A clean cron tick | 26 | 100 |
+| The instant refresh for a `pull_request` delivery | ~4.4k | 5k |
 | `/api/search/facets` once the cache is built | 1 | 10 |
-| A `labelSync` rebuild | ~7k expected (all of `repo_labels`) | 10k |
+| A `labelSync` rebuild | ~9.1k (all of `repo_labels`) | 10k |
+
+To make the export, on the Mac (it's ignored by git through `worker/*.sql`):
+
+```
+cd worker
+npx wrangler d1 export nh-dashboard --remote --output=prod.sql
+```
+
+`test:recompute` and `test:parity:read-once` use the same file. On an export,
+`test:recompute` can occasionally miss a version check by one: the data is only
+minutes old, so a rebuild during the run can cross an hour or day boundary and
+genuinely change a blob.
 
 The five most expensive queries are printed under each result, so a failure
 names what regressed. The budgets live in `BUDGET` at the top of
 `worker/test/rows-read.test.js`. When a change makes something cheaper, lower
 its budget there so it can't drift back up. Like `test:recompute` it skips when
-the seed is absent, so it only runs locally.
+there's neither a seed nor an export, so it only runs locally.
 
 ## Reconciling D1
 
