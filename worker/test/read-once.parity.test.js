@@ -13,10 +13,12 @@ import { DatabaseSync } from "node:sqlite";
 
 import { analytics } from "../src/panels/analytics.js";
 import { contributors } from "../src/panels/contributors.js";
+import { drilldown } from "../src/panels/drilldown.js";
 import { issues } from "../src/panels/issues.js";
 import { repos } from "../src/panels/repos.js";
 import { analyticsFold } from "../src/folds/analytics.js";
 import { contributorsFold } from "../src/folds/contributors.js";
+import { drilldownFold } from "../src/folds/drilldown.js";
 import * as derive from "../src/folds/derive.js";
 import { issuesFold } from "../src/folds/issues.js";
 import { reposFold } from "../src/folds/repos.js";
@@ -40,6 +42,12 @@ const PANELS = [
     tables: ["pull_requests", "reviews", "issues"],
   },
   { name: "facets", sql: facetRows, fold: facetsFold, tables: ["pull_requests", "issues"] },
+  {
+    name: "drilldown",
+    sql: drilldown,
+    fold: drilldownFold,
+    tables: ["pull_requests", "reviews", "issues"],
+  },
 ];
 const TABLES = [...new Set(PANELS.flatMap((p) => p.tables))];
 
@@ -196,6 +204,20 @@ async function main() {
     !rows.pull_requests.some((p) => busiest.includes(p.repo)) &&
       !rows.reviews.some((r) => busiest.includes(r.repo)) &&
       !rows.issues.some((i) => busiest.includes(i.repo)),
+  );
+
+  // No login today is only a review requestee or only a PR assignee, so the
+  // export alone would not notice the drilldown fold dropping either source.
+  db.prepare(
+    `INSERT INTO pull_requests (repo, number, author, created_at, updated_at, state, assignees, review_requests)
+     VALUES ('zz-parity', 1, 'zz-parity-author', ?1, ?1, 'OPEN', '["zz-only-assigned"]', '["zz-only-requested"]')`,
+  ).run(new Date(now).toISOString().replace(/\.\d+Z$/, "Z"));
+  const want = JSON.stringify(await drilldown(raw, now));
+  const got = drilldownFold(await loadRows(raw, TABLES), now);
+  const ids = got.index.contributors.map((s) => s.id);
+  check(
+    "drilldown keeps a login that is only requested or only assigned",
+    want === JSON.stringify(got) && ids.includes("zz-only-assigned") && ids.includes("zz-only-requested"),
   );
 
   console.log(`\n${pass} passed, ${fail} failed\n`);

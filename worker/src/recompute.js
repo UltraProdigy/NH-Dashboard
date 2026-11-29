@@ -18,6 +18,7 @@
 
 import { analyticsFold } from "./folds/analytics.js";
 import { contributorsFold } from "./folds/contributors.js";
+import { drilldownFold } from "./folds/drilldown.js";
 import { facetsFold } from "./folds/facets.js";
 import { issuesFold } from "./folds/issues.js";
 import { reposFold } from "./folds/repos.js";
@@ -29,7 +30,6 @@ import { byLabel } from "./panels/by-label.js";
 import { labelSync } from "./panels/label-sync.js";
 import { needsRelease } from "./panels/releases.js";
 import { ciHealth, pruneWorkflowRuns } from "./panels/ci-health.js";
-import { drilldown } from "./panels/drilldown.js";
 import { scopedDb } from "./scope.js";
 import { loadRows } from "./rows.js";
 
@@ -103,7 +103,7 @@ const PANELS = {
   labelSync: { fn: labelSync, reads: ["labels", "repo_labels"] },
   ciHealth: { fn: ciHealth, reads: ["repos", "workflow_runs"] },
   issues: { fold: issuesFold, reads: ["issues"], hourly: true },
-  drilldown: { fn: drilldown, reads: ["pull_requests", "reviews", "issues"], hourly: true },
+  drilldown: { fold: drilldownFold, reads: ["pull_requests", "reviews", "issues"], hourly: true },
   repos: { fold: reposFold, reads: ["pull_requests", "reviews", "issues"], hourly: true },
   // One pass over every label on every row answers both the search pickers and
   // the Labels page's usage counts, so it writes both cache rows.
