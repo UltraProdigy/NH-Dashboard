@@ -3,22 +3,24 @@
  * bill, measured with the `meta.rows_read` that local D1 reports, and failed
  * when any of them goes over its budget.
  *
- *   node worker/test/rows-read.test.js
+ *   node --experimental-sqlite worker/test/rows-read.test.js
  *
- * Skips if worker/seed.sql is absent, which it is in CI. When a change makes
- * something cheaper, lower its budget here so it cannot drift back.
+ * Runs on worker/seed.sql or worker/prod.sql and skips without either, as in
+ * CI. When a change makes something cheaper, lower its budget here so it cannot
+ * drift back.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { tmpdir } from "node:os";
 
 import { recompute, refreshInstant } from "../src/recompute.js";
+import { dataFile, dataName, loadData } from "./fixture.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKER = path.join(HERE, "..");
-const SEED = path.join(WORKER, "seed.sql");
 
 const BUDGET = {
   fullBuild: 13_000_000,
@@ -74,13 +76,6 @@ function counting(db) {
   };
 }
 
-const statements = (file) =>
-  readFileSync(path.join(WORKER, file), "utf8")
-    .replace(/^\s*--.*$/gm, "")
-    .split(/;\s*\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-
 function showTop(top) {
   for (const q of top) {
     const first = q.sql.replace(/\s+/g, " ").trim().slice(0, 90);
@@ -89,29 +84,37 @@ function showTop(top) {
 }
 
 async function main() {
-  if (!existsSync(SEED)) {
-    console.log("\nskipped: needs worker/seed.sql, which is not committed\n");
+  if (!dataFile()) {
+    console.log("\nskipped: needs worker/seed.sql or worker/prod.sql, neither committed\n");
     return;
   }
 
   const { getPlatformProxy } = await import("wrangler");
   const dir = mkdtempSync(path.join(tmpdir(), "nh-rows-read-"));
-  const proxy = await getPlatformProxy({
+  const options = {
     configPath: path.join(WORKER, "wrangler.toml"),
     persist: { path: dir },
-  });
+  };
+
+  // Let local D1 create its database, then fill the file directly. Batching an
+  // export through the proxy takes many minutes.
+  const empty = await getPlatformProxy(options);
+  await empty.env.DB.prepare("SELECT 1").run();
+  await empty.dispose();
+  const store = path.join(dir, "d1", "miniflare-D1DatabaseObject");
+  const file = readdirSync(store).find((f) => f.endsWith(".sqlite") && f !== "metadata.sqlite");
+  const raw = new DatabaseSync(path.join(store, file));
+  loadData(raw, { fresh: true });
+  raw.close();
+
+  const proxy = await getPlatformProxy(options);
 
   try {
     const d1 = proxy.env.DB;
-    const all = [...statements("schema.sql"), ...statements("seed.sql")];
-    for (let i = 0; i < all.length; i += 50) {
-      await d1.batch(all.slice(i, i + 50).map((s) => d1.prepare(s)));
-    }
-
     const db = counting(d1);
     const env = { DB: db };
 
-    console.log("\nrows read\n");
+    console.log(`\nrows read on ${dataName()}\n`);
 
     await recompute(env, { force: true });
     const full = db.take();

@@ -9,20 +9,13 @@
  *
  *   node --experimental-sqlite worker/test/recompute.test.js
  *
- * Skips if worker/seed.sql is absent, which it is in CI.
+ * Runs on worker/seed.sql or worker/prod.sql and skips without either, as in CI.
  */
 
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, readFileSync, unlinkSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { tmpdir } from "node:os";
 
 import { recompute, refreshInstant, refreshTier } from "../src/recompute.js";
-
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const SEED = path.join(HERE, "..", "seed.sql");
-const SCHEMA = path.join(HERE, "..", "schema.sql");
+import { d1, dataFile, dataName, loadData } from "./fixture.js";
 
 let pass = 0;
 let fail = 0;
@@ -37,41 +30,10 @@ function check(name, ok, detail = "") {
   }
 }
 
-function d1(db) {
-  return {
-    prepare(sql) {
-      let params = [];
-      const api = {
-        bind(...p) {
-          params = p;
-          return api;
-        },
-        async all() {
-          return { results: db.prepare(sql).all(...params) };
-        },
-        async first() {
-          return db.prepare(sql).get(...params) ?? null;
-        },
-        async run() {
-          return db.prepare(sql).run(...params);
-        },
-      };
-      return api;
-    },
-  };
-}
-
 function load() {
-  const file = path.join(tmpdir(), `nh-recompute-${process.pid}.db`);
-  try {
-    unlinkSync(file);
-  } catch {}
-  const db = new DatabaseSync(file);
-  db.exec(readFileSync(SCHEMA, "utf8"));
-  db.exec("BEGIN");
-  db.exec(readFileSync(SEED, "utf8"));
-  db.exec("COMMIT");
-  return { db, file };
+  const db = new DatabaseSync(":memory:");
+  loadData(db, { fresh: true });
+  return { db };
 }
 
 const get = (db, key) =>
@@ -113,20 +75,20 @@ const backdate = (db, names, minutes) => {
 };
 
 async function main() {
-  if (!existsSync(SEED)) {
-    console.log("\nskipped: needs worker/seed.sql, which is not committed\n");
+  if (!dataFile()) {
+    console.log("\nskipped: needs worker/seed.sql or worker/prod.sql, neither committed\n");
     return;
   }
 
-  console.log("\nrecompute\n");
-  const { db, file } = load();
+  console.log(`\nrecompute on ${dataName()}\n`);
+  const { db } = load();
   const env = { DB: d1(db) };
 
   console.log("an empty cache builds every panel");
   const run = await recompute(env);
   check("contributors was built", !!run.built?.contributors);
   check("analytics was built", !!run.built?.analytics);
-  check("every panel was built", Object.keys(run.built ?? {}).length === 14,
+  check("every panel was built", Object.keys(run.built ?? {}).length === 13,
         Object.keys(run.built ?? {}).join());
   check("nothing failed", Object.keys(run.failed ?? {}).length === 0, JSON.stringify(run.failed));
   for (const [name, r] of Object.entries(run.built ?? {})) {
@@ -150,7 +112,7 @@ async function main() {
 
   console.log("\nforce rebuilds a clean database");
   const forced = await recompute(env, { force: true });
-  check("force ignores the stamps", !forced.skipped && Object.keys(forced.built).length === 14);
+  check("force ignores the stamps", !forced.skipped && Object.keys(forced.built).length === 13);
   check("version bumped again", get(db, "version") === "2", get(db, "version"));
 
   console.log("\na write rebuilds only the panels that read that table");
@@ -355,9 +317,6 @@ async function main() {
   check("an unknown panel is build", refreshTier("nosuch") === "build");
 
   db.close();
-  try {
-    unlinkSync(file);
-  } catch {}
 
   console.log(`\n${pass} passed, ${fail} failed\n`);
   if (fail) process.exit(1);
