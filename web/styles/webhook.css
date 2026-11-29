@@ -101,3 +101,18 @@ tr:hover .wh-quick, .wh-quick:focus { opacity: 1; }
 .wh-scoped { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
 .wh-ev-intro { flex-basis: 100%; font-size: 11.5px; }
 .card > header .wh-actions { margin-left: auto; }
+
+.wh-feeds { flex: none; }
+.wh-feeds .wh-unsaved { margin-left: 2px; }
+.pill.mirrored { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+.wh-mirror { max-width: 520px; height: auto; }
+.wh-mirror .hint { margin: 10px 0 14px; }
+.wh-mirror-on { font-weight: 600; margin-bottom: 10px; }
+.wh-mirror-list { display: flex; flex-direction: column; gap: 9px; padding: 10px 0 4px 22px; border-top: 1px solid var(--border); }
+.wh-mirror-row { align-items: flex-start; }
+.wh-mirror-row input { margin-top: 2px; }
+.wh-mirror-row .sub { font-size: 11.5px; }
+.wh-mirror-foot { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
+.wh-mirror-foot .daily-go { margin-left: auto; }
+.wh-mirror-row:has(input:disabled) { opacity: .5; }
+.wh-mirror-foot .sub { font-size: 12px; }

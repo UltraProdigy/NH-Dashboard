@@ -1,7 +1,7 @@
 import { API } from "./live.js";
 import { avatar, esc, personName, safeUrl } from "./format.js";
 import { keepScroll } from "./scroll.js";
-import { actionLabel, actionsOf, EVENT_ORDER, eventLabel, REASONS, WEBHOOK_EVENTS } from "./webhook-catalog.js";
+import { actionLabel, actionsOf, ADMIN_EVENTS, EVENT_ORDER, eventLabel, MIRROR_REASONS, REASONS, WEBHOOK_EVENTS } from "./webhook-catalog.js";
 import { loadRepoList, onRepoList, repoList, repoListDue, repoListError, repoListLoading } from "./repo-list.js";
 
 const REFRESH_MS = 30_000;
@@ -26,7 +26,11 @@ let preview = { key: null, decisions: null, error: null };
 let previewTimer = null;
 let caret = null;
 let active = false;
+let feed = "public";
+let mirrorOpen = false;
+const stash = new Map();
 const opened = new Set();
+const FEEDS = [["public", "Public channel"], ["admin", "Admin channel"]];
 
 const lower = (s) => String(s ?? "").toLowerCase();
 const listOf = (text) => String(text ?? "").split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
@@ -57,6 +61,10 @@ function canon(rules) {
     pushBranches: rules?.pushBranches === "default" ? "default" : "all",
     events: canonEvents(rules?.events),
     repoEvents,
+    mirror: {
+      on: rules?.mirror?.on !== false,
+      skip: MIRROR_REASONS.map(([k]) => k).filter((k) => (rules?.mirror?.skip ?? []).includes(k)),
+    },
   };
 }
 
@@ -83,7 +91,10 @@ function when(iso) {
 
 const plural = (n, one, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 const deliveries = () => data?.deliveries ?? [];
-const failedSend = (d) => d.send && d.discord !== "pending" && d.discord !== null && !(Number(d.discord) >= 200 && Number(d.discord) < 300);
+const destOf = (d) => (d.to !== undefined ? d.to : d.send ? "public" : null);
+const home = () => (feed === "admin" ? "admin" : "public");
+const failedSend = (d) => Boolean(destOf(d)) && d.discord !== "pending" && d.discord !== null && !(Number(d.discord) >= 200 && Number(d.discord) < 300);
+const evLabel = (event) => (feed === "admin" && event === "push" ? "Force pushes to the default branch" : eventLabel(event));
 const excludedSet = () => new Set((draft?.repos ?? []).map(lower));
 const overrideKey = (repo) => Object.keys(draft?.repoEvents ?? {}).find((r) => lower(r) === lower(repo)) ?? null;
 const overrideOf = (repo) => {
@@ -100,7 +111,7 @@ function subscribed() {
 
 function listedEvents(rules) {
   const seen = new Set(deliveries().map((d) => d.event));
-  const base = subscribed() ?? [...WEBHOOK_EVENTS.map(([e]) => e), ...seen];
+  const base = subscribed() ?? [...(feed === "admin" ? ADMIN_EVENTS : WEBHOOK_EVENTS.map(([e]) => e)), ...seen];
   const names = new Set(base);
   const stray = Object.keys(rules ?? {}).filter((e) => !names.has(e));
   const order = (e) => EVENT_ORDER.get(e) ?? 1000;
@@ -125,12 +136,13 @@ function hookLine() {
   const hook = data.hook;
   const refresh = `<button type="button" class="ghost wh-mini" data-wh-hook${readingHook ? " disabled" : ""}>${readingHook ? "Reading…" : "Re-read"}</button>`;
   const from = hook?.source === "github" ? "read from GitHub" : hook?.source === "ping" ? "from the webhook's ping" : "";
+  const name = feed === "admin" ? "The admin webhook" : "The webhook";
   let text;
-  if (hook?.events?.includes("*")) text = `The webhook sends every event${from ? `, ${from} ${esc(ago(hook.readAt))}` : ""}.`;
-  else if (hook?.events?.length) text = `The webhook is subscribed to ${plural(hook.events.length, "event")}${from ? `, ${from}${hook.source === "github" ? ` ${esc(ago(hook.readAt))}` : ""}` : ""}. Only those are listed.`;
-  else text = "The webhook's events aren't known yet, so every event is listed.";
+  if (hook?.events?.includes("*")) text = `${name} sends every event${from ? `, ${from} ${esc(ago(hook.readAt))}` : ""}.`;
+  else if (hook?.events?.length) text = `${name} is subscribed to ${plural(hook.events.length, "event")}${from ? `, ${from}${hook.source === "github" ? ` ${esc(ago(hook.readAt))}` : ""}` : ""}. Only those are listed.`;
+  else text = `${name}'s events aren't known yet, so every event${feed === "admin" ? " it's meant for" : ""} is listed.`;
   const warn = hook?.error ? `<span class="wh-bad">${esc(hook.error)}</span>` : "";
-  const inactive = hook?.active === false ? `<span class="wh-bad">The webhook is switched off on GitHub.</span>` : "";
+  const inactive = hook?.active === false ? `<span class="wh-bad">${name} is switched off on GitHub.</span>` : "";
   return `<p class="wh-hookline"><span class="sub">${text}</span>${inactive}${warn}${refresh}</p>`;
 }
 
@@ -138,7 +150,9 @@ function statusCard() {
   const list = deliveries();
   const since = Date.now() - DAY_MS;
   const day = list.filter((d) => new Date(d.at).getTime() >= since);
-  const sent = day.filter((d) => d.send).length;
+  const sent = day.filter((d) => destOf(d) === home()).length;
+  const mirrored = feed === "public" ? day.filter((d) => destOf(d) === "admin").length : 0;
+  const dropped = day.filter((d) => !destOf(d)).length;
   const failures = day.filter(failedSend).length;
   const fact = (label, value, extra = "") => `<div class="wh-fact"><span class="sub">${esc(label)}</span><strong>${value}</strong>${extra}</div>`;
   const saved = data.updatedAt
@@ -146,21 +160,62 @@ function statusCard() {
     : "No rules saved yet, so everything is sent";
   const empty = list.length
     ? ""
-    : `<p class="hint wh-note">Nothing has come through the relay yet. Once the org webhook points at <code>nh-discord-relay</code>, deliveries show up here.</p>`;
+    : `<p class="hint wh-note">Nothing has come through yet. Once ${feed === "admin" ? "an org webhook points at <code>nh-discord-relay.gtnh.workers.dev/admin</code>" : "the org webhook points at <code>nh-discord-relay</code>"}, deliveries show up here.</p>`;
   return `<section class="card wh-card" style="--span:12">
     <header><h2>Relay</h2><span class="sub">${saved}</span></header>
     <div class="body" data-wh-status>
       <div class="wh-facts">
         ${fact("Last delivery", list[0] ? esc(ago(list[0].at)) : "none")}
         ${fact("Last 24 hours", day.length.toLocaleString(), `<span class="sub">received</span>`)}
-        ${fact("Sent to Discord", sent.toLocaleString())}
-        ${fact("Dropped", (day.length - sent).toLocaleString())}
+        ${fact(feed === "admin" ? "Sent to the admin channel" : "Sent to the public channel", sent.toLocaleString())}
+        ${feed === "public" ? fact("Mirrored to admin", mirrored.toLocaleString()) : ""}
+        ${fact("Dropped", dropped.toLocaleString())}
         ${fact("Discord errors", failures.toLocaleString(), failures ? `<span class="sub wh-bad">GitHub shows these as failed; redeliver from the org webhook page</span>` : "")}
       </div>
       ${hookLine()}
+      ${feed === "public" ? mirrorLine() : ""}
       ${empty}
     </div>
   </section>`;
+}
+
+function mirrorLine() {
+  const m = draft.mirror;
+  const kept = MIRROR_REASONS.filter(([k]) => !m.skip.includes(k)).length;
+  const text = !m.on
+    ? "Admin mirror off: dropped deliveries go nowhere."
+    : kept === MIRROR_REASONS.length
+      ? "Admin mirror on: everything dropped here goes to the admin channel."
+      : `Admin mirror on for ${kept} of ${MIRROR_REASONS.length} kinds of drop; the rest go nowhere.`;
+  return `<p class="wh-hookline"><span class="sub">${esc(text)}</span><button type="button" class="ghost wh-mini" data-wh-mirror>Admin mirror…</button></p>`;
+}
+
+function mirrorModal() {
+  const m = draft.mirror;
+  const rows = MIRROR_REASONS.map(([k, label, hint]) => `<label class="wh-toggle wh-mirror-row">
+      <input type="checkbox" data-wh-mirror-kind="${k}"${m.skip.includes(k) ? "" : " checked"}${m.on ? "" : " disabled"}>
+      <span><strong>${esc(label)}</strong> <span class="sub">${esc(hint)}</span></span>
+    </label>`).join("");
+  return `<div class="perm-modal" data-wh-mirror-backdrop><div class="perm-panel wh-mirror" role="dialog" aria-modal="true" aria-label="Admin mirror">
+    <div class="perm-pbar"><span></span><button type="button" class="icon-btn" data-wh-mirror-close aria-label="Close">✕</button></div>
+    <div class="perm-pbody">
+      <div class="perm-phead"><h2>Admin mirror</h2></div>
+      <p class="hint">What the rules keep out of the public channel goes to the admin channel instead, looking the same. Untick a kind of drop to keep it out of both.</p>
+      <label class="wh-toggle wh-mirror-on"><input type="checkbox" data-wh-mirror-on${m.on ? " checked" : ""}> Send dropped deliveries to the admin channel</label>
+      <div class="wh-mirror-list">${rows}</div>
+      <div class="wh-mirror-foot"><span class="sub">${dirty() ? "Unsaved. Save on the page to apply." : "Saved with the rest of the rules."}</span><button type="button" class="daily-go" data-wh-mirror-close>Done</button></div>
+    </div>
+  </div></div>`;
+}
+
+const stashDirty = (f) => {
+  const s = stash.get(f);
+  return Boolean(s?.data && s?.draft && keyOf(s.draft) !== keyOf(s.data.rules));
+};
+
+function feedSeg() {
+  return `<div class="seg wh-feeds">${FEEDS.map(([k, label]) =>
+    `<button type="button" data-wh-feed="${k}" aria-pressed="${feed === k}">${esc(label)}${k !== feed && stashDirty(k) ? ` <span class="wh-unsaved" title="Unsaved changes">•</span>` : ""}</button>`).join("")}</div>`;
 }
 
 function barHtml() {
@@ -169,7 +224,7 @@ function barHtml() {
   const state = changed
     ? `<span class="wh-unsaved">Unsaved changes. The list below shows what they would do.</span>`
     : `<span class="sub">Anything a rule doesn't mention is sent.</span>`;
-  return `${state}${msg}
+  return `${feedSeg()}${state}${msg}
     <span class="wh-actions">
       <button type="button" class="ghost" data-wh-discard${changed && !saving ? "" : " disabled"}>Discard</button>
       <button type="button" class="daily-go" data-wh-save${changed && !saving ? "" : " disabled"}>${saving ? "Saving…" : "Save"}</button>
@@ -276,7 +331,7 @@ function eventsCard() {
     const offCount = actions.filter((a) => dropped.has(a)).length;
     const summary = off ? "off" : offCount ? `${offCount} of ${actions.length} actions off` : actions.length ? "all actions" : "";
     const head = `<label class="wh-ev-toggle"><input type="checkbox" data-wh-event="${esc(event)}"${off ? "" : " checked"}>
-        <span class="wh-ev-name">${esc(eventLabel(event))}</span></label>
+        <span class="wh-ev-name">${esc(evLabel(event))}</span></label>
       <code class="wh-ev-code">${esc(event)}</code>${extra}
       ${counts?.count ? `<span class="pill draft" title="In the last ${data.keep} deliveries">${counts.count} seen</span>` : ""}
       <span class="sub wh-ev-sum">${esc(summary)}</span>`;
@@ -311,6 +366,16 @@ function eventsCard() {
 function sendersCard() {
   const r = draft;
   const seg = (value, label) => `<button type="button" data-wh-push="${value}" aria-pressed="${r.pushBranches === value}">${label}</button>`;
+  const pushes = feed === "admin"
+    ? `<div class="wh-field">
+        <span class="wh-label">Pushes</span>
+        <span class="sub">Only force pushes to a repo's default branch get past the relay on this webhook; every other push is ignored before these rules and isn't logged.</span>
+      </div>`
+    : `<div class="wh-field">
+        <span class="wh-label">Pushes</span>
+        <div class="seg mini">${seg("all", "All branches")}${seg("default", "Default branch only")}</div>
+        <span class="sub">Tag pushes always go through this rule.</span>
+      </div>`;
   return `<section class="card wh-card" style="--span:12">
     <header><h2>Senders & branches</h2><span class="sub">Apply to every repo</span></header>
     <div class="body wh-form wh-form-row">
@@ -319,26 +384,32 @@ function sendersCard() {
         <textarea id="wh-senders" class="wh-text" data-wh-field="senders" data-wh-caret="senders" rows="3" spellcheck="false" placeholder="GitHub logins, one per line">${esc(r.senders.join("\n"))}</textarea>
         <label class="wh-toggle"><input type="checkbox" data-wh-flag="skipBots"${r.skipBots ? " checked" : ""}> Drop bots (<code>[bot]</code> accounts, dependabot, renovate, github-actions…)</label>
       </div>
-      <div class="wh-field">
-        <span class="wh-label">Pushes</span>
-        <div class="seg mini">${seg("all", "All branches")}${seg("default", "Default branch only")}</div>
-        <span class="sub">Tag pushes always go through this rule.</span>
-      </div>
+      ${pushes}
     </div>
   </section>`;
 }
 
+const why = (reason) => REASONS[reason] ?? reason ?? "";
+
 function resultPill(d) {
-  if (!d.send) return `<span class="pill dropped" title="Dropped by the relay">dropped · ${esc(REASONS[d.reason] ?? d.reason ?? "")}</span>`;
+  const to = destOf(d);
+  if (!to) return `<span class="pill dropped" title="Dropped by the relay">dropped · ${esc(why(d.reason))}</span>`;
   if (d.discord === "pending") return `<span class="pill unknown">sending</span>`;
-  if (failedSend(d)) return `<span class="pill fail" title="${esc(d.detail ?? "")}">Discord ${esc(d.discord)}</span>`;
-  return `<span class="pill pass"${d.reason ? ` title="${esc(REASONS[d.reason] ?? d.reason)}"` : ""}>sent</span>`;
+  if (failedSend(d)) return `<span class="pill fail" title="${esc(d.detail ?? "")}">${to === "admin" && feed === "public" ? "admin · " : ""}Discord ${esc(d.discord)}</span>`;
+  if (to === "admin" && feed === "public") return `<span class="pill mirrored" title="Kept out of the public channel, sent to the admin channel">admin · ${esc(why(d.reason))}</span>`;
+  return `<span class="pill pass"${d.reason ? ` title="${esc(why(d.reason))}"` : ""}>sent</span>`;
+}
+
+function wouldPill(next) {
+  if (next.to === home()) return `<span class="pill pass">would send</span>`;
+  if (next.to === "admin") return `<span class="pill mirrored">would go to admin · ${esc(why(next.reason))}</span>`;
+  return `<span class="pill dropped">would drop · ${esc(why(next.reason))}</span>`;
 }
 
 function changeOf(d) {
   if (!dirty() || preview.key !== keyOf(draft) || !preview.decisions) return null;
   const next = preview.decisions[d.id];
-  if (!next || next.send === d.send) return null;
+  if (!next || next.to === destOf(d)) return null;
   return next;
 }
 
@@ -347,22 +418,22 @@ function logCard() {
   const previewReady = dirty() && preview.key === keyOf(draft) && preview.decisions;
   const changes = previewReady ? list.filter((d) => changeOf(d)).length : 0;
   const shown = list.filter((d) => {
-    if (filter === "sent") return d.send;
-    if (filter === "dropped") return !d.send;
+    if (filter === "sent") return destOf(d) === home();
+    if (filter === "admin") return feed === "public" && destOf(d) === "admin";
+    if (filter === "dropped") return !destOf(d);
     if (filter === "changed") return Boolean(changeOf(d));
     return true;
   });
   const seg = (value, label) => `<button type="button" data-wh-filter="${value}" aria-pressed="${filter === value}">${label}</button>`;
   const rows = shown.slice(0, 200).map((d) => {
     const next = changeOf(d);
-    const after = next
-      ? `<span class="wh-arrow">→</span>${next.send ? `<span class="pill pass">would send</span>` : `<span class="pill dropped">would drop · ${esc(REASONS[next.reason] ?? next.reason)}</span>`}`
-      : "";
+    const after = next ? `<span class="wh-arrow">→</span>${wouldPill(next)}` : "";
+    const live = destOf(d) === home();
     const url = safeUrl(d.url);
     const text = url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(d.text ?? "")}</a>` : esc(d.text ?? "");
     const quick = [];
-    if (d.send && d.repo) quick.push(`<button type="button" class="ghost wh-quick" data-wh-drop-repo="${esc(d.repo)}" title="Untick ${esc(d.repo)}">Untick repo</button>`);
-    if (d.send) {
+    if (live && d.repo) quick.push(`<button type="button" class="ghost wh-quick" data-wh-drop-repo="${esc(d.repo)}" title="Untick ${esc(d.repo)}">Untick repo</button>`);
+    if (live) {
       const what = d.action ? `${d.event}:${d.action}` : d.event;
       const word = d.action ? `Drop ${esc(actionLabel(d.action))}` : "Drop event";
       quick.push(`<button type="button" class="ghost wh-quick" data-wh-drop="${esc(what)}" title="Stop sending this everywhere">${word}</button>`);
@@ -370,7 +441,7 @@ function logCard() {
     }
     return `<tr class="${next ? "wh-changed" : ""}">
       <td class="sub wh-when" title="${esc(d.at)}">${esc(when(d.at))}</td>
-      <td><span class="wh-evcell">${esc(eventLabel(d.event))}</span>${d.action ? ` <span class="sub">${esc(actionLabel(d.action))}</span>` : ""}</td>
+      <td><span class="wh-evcell">${esc(evLabel(d.event))}</span>${d.action ? ` <span class="sub">${esc(actionLabel(d.action))}</span>` : ""}</td>
       <td>${d.repo ? `<span class="repo">${esc(d.repo)}</span>${d.private ? ` <span class="pill draft">private</span>` : ""}` : `<span class="sub">org</span>`}</td>
       <td>${d.sender ? `<span class="namelink">${avatar(d.sender, 16)}<span>${esc(d.sender)}</span></span>` : ""}</td>
       <td class="wh-text-cell">${text}</td>
@@ -390,19 +461,21 @@ function logCard() {
     : "";
   return `<section class="card wh-card" style="--span:12">
     <header><h2>Recent deliveries</h2><span class="sub">Last ${plural(list.length, "delivery", "deliveries")} the relay has seen</span>${previewNote}
-      <div class="seg mini wh-filter">${seg("all", "All")}${seg("sent", "Sent")}${seg("dropped", "Dropped")}${dirty() ? seg("changed", "Would change") : ""}</div></header>
+      <div class="seg mini wh-filter">${seg("all", "All")}${seg("sent", "Sent")}${feed === "public" ? seg("admin", "To admin") : ""}${seg("dropped", "Dropped")}${dirty() ? seg("changed", "Would change") : ""}</div></header>
     <div class="body flush" data-wh-log>${table}</div>
   </section>`;
 }
 
 function bodyHtml() {
-  if (failed && !data) return `<div class="error">${esc(failed)}</div>`;
-  if (!data || !draft) return `<div class="empty">Loading the relay…</div>`;
+  if (failed && !data) return `<div class="wh" data-wh><div class="wh-bar" data-wh-bar>${feedSeg()}</div><div class="error">${esc(failed)}</div></div>`;
+  if (!data || !draft) return `<div class="wh" data-wh><div class="wh-bar" data-wh-bar>${feedSeg()}</div><div class="empty">Loading the relay…</div></div>`;
   if (filter === "changed" && !dirty()) filter = "all";
+  if (filter === "admin" && feed !== "public") filter = "all";
   return `<div class="wh" data-wh>
     ${failed ? `<div class="error">${esc(failed)}</div>` : ""}
     <div class="wh-bar" data-wh-bar>${barHtml()}</div>
     <div class="grid">${statusCard()}${reposCard()}${eventsCard()}${sendersCard()}${logCard()}</div>
+    ${mirrorOpen && feed === "public" ? mirrorModal() : ""}
   </div>`;
 }
 
@@ -412,6 +485,7 @@ function paint() {
   const view = document.getElementById("view");
   if (!active || !view) return;
   keepScroll(view, () => { view.innerHTML = bodyHtml(); });
+  document.documentElement.classList.toggle("perm-modal-open", mirrorOpen && feed === "public" && Boolean(draft));
   restoreCaret();
 }
 
@@ -463,15 +537,16 @@ function schedulePreview() {
 }
 
 async function runPreview(key) {
+  const f = feed;
   try {
     const res = await fetch(`${API}/api/webhook/preview`, {
-      method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rules: canon(draft) }),
+      method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rules: canon(draft), hook: f }),
     });
     const body = await res.json().catch(() => ({}));
-    if (key !== keyOf(draft)) return;
+    if (f !== feed || key !== keyOf(draft)) return;
     preview = res.ok ? { key, decisions: body.decisions, error: null } : { key, decisions: null, error: body.error ?? `Preview failed (${res.status})` };
   } catch {
-    if (key !== keyOf(draft)) return;
+    if (f !== feed || key !== keyOf(draft)) return;
     preview = { key, decisions: null, error: "The preview couldn't be loaded." };
   }
   paintLive();
@@ -486,24 +561,47 @@ function adopt(state) {
 }
 
 async function load(path = "/api/webhook", init = { cache: "no-store" }) {
-  if (inFlight) return inFlight;
-  inFlight = (async () => {
+  if (inFlight?.feed === feed) return inFlight.promise;
+  const f = feed;
+  const me = { feed: f, promise: null };
+  inFlight = me;
+  me.promise = (async () => {
     try {
-      const res = await fetch(`${API}${path}`, init);
+      const res = await fetch(`${API}${path}?hook=${f}`, init);
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(res.status === 403 ? "Only the admin team can see the webhook rules." : body.error ?? `The relay couldn't be read (${res.status}).`);
+      if (f !== feed) return;
       adopt(body);
       failed = null;
     } catch (err) {
-      failed = err instanceof TypeError ? "The dashboard couldn't be reached." : err.message;
+      if (f === feed) failed = err instanceof TypeError ? "The dashboard couldn't be reached." : err.message;
     } finally {
-      inFlight = null;
-      if (document.querySelector("[data-wh]") && dirty()) paintLive();
-      else paint();
-      schedulePreview();
+      if (inFlight === me) inFlight = null;
+      if (f === feed) {
+        if (document.querySelector("[data-wh-status]") && dirty()) paintLive();
+        else paint();
+        schedulePreview();
+      }
     }
   })();
-  return inFlight;
+  return me.promise;
+}
+
+function switchFeed(next) {
+  if (next === feed || !FEEDS.some(([k]) => k === next)) return;
+  stash.set(feed, { data, draft, failed, notice, fetchedAt, filter, repoQuery, repoFilter, scope, preview });
+  const s = stash.get(next) ?? {
+    data: null, draft: null, failed: null, notice: null, fetchedAt: 0, filter: "all", repoQuery: "", repoFilter: "all", scope: null,
+    preview: { key: null, decisions: null, error: null },
+  };
+  ({ data, draft, failed, notice, fetchedAt, filter, repoQuery, repoFilter, scope, preview } = s);
+  feed = next;
+  mirrorOpen = false;
+  caret = null;
+  clearTimeout(previewTimer);
+  paint();
+  if (!data || Date.now() - fetchedAt > REFRESH_MS) load();
+  else schedulePreview();
 }
 
 async function rereadHook() {
@@ -522,7 +620,7 @@ async function save() {
   try {
     const res = await fetch(`${API}/api/webhook/rules`, {
       method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ rules: canon(draft), base: data.updatedAt ?? null }),
+      body: JSON.stringify({ rules: canon(draft), base: data.updatedAt ?? null, hook: feed }),
     });
     const body = await res.json().catch(() => ({}));
     if (res.status === 409 && body.rules) {
@@ -605,6 +703,17 @@ function wire() {
       draft[d.whFlag] = e.target.checked;
       return changed();
     }
+    if ("whMirrorOn" in d) {
+      draft.mirror.on = e.target.checked;
+      return changed();
+    }
+    if (d.whMirrorKind) {
+      const skip = new Set(draft.mirror.skip);
+      if (e.target.checked) skip.delete(d.whMirrorKind);
+      else skip.add(d.whMirrorKind);
+      draft.mirror.skip = MIRROR_REASONS.map(([k]) => k).filter((k) => skip.has(k));
+      return changed();
+    }
     if (d.whRepo) {
       setRepo(d.whRepo, e.target.checked);
       return changed();
@@ -623,10 +732,21 @@ function wire() {
   }, true);
 
   document.addEventListener("click", (e) => {
-    if (!inside(e) || !draft) return;
+    if (!inside(e)) return;
+    const feedBtn = e.target.closest("[data-wh-feed]");
+    if (feedBtn) return switchFeed(feedBtn.dataset.whFeed);
+    if (!draft) return;
+    if (e.target.matches("[data-wh-mirror-backdrop]") || e.target.closest("[data-wh-mirror-close]")) {
+      mirrorOpen = false;
+      return paint();
+    }
     const el = e.target.closest("button");
     if (!el || el.disabled) return;
     const d = el.dataset;
+    if ("whMirror" in d) {
+      mirrorOpen = true;
+      return paint();
+    }
     if ("whSave" in d) return save();
     if ("whHook" in d) return rereadHook();
     if ("whDiscard" in d) {
@@ -685,6 +805,12 @@ function wire() {
     }
   });
 
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !mirrorOpen || !active) return;
+    mirrorOpen = false;
+    paint();
+  });
+
   document.addEventListener("visibilitychange", () => {
     if (timer && document.visibilityState === "visible" && Date.now() - fetchedAt > REFRESH_MS) load();
   });
@@ -697,6 +823,7 @@ function wire() {
 export function syncWebhook(on) {
   active = on;
   if (!on) {
+    document.documentElement.classList.remove("perm-modal-open");
     clearInterval(timer);
     timer = null;
     return;

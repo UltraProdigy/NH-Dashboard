@@ -44,6 +44,30 @@ export const WEBHOOK_EVENTS = [
   ["membership", "Team membership", ["added", "removed"]],
   ["organization", "Organization", ["member_added", "member_removed", "member_invited", "renamed", "deleted"]],
   ["meta", "Webhook deleted", ["deleted"]],
+  ["branch_protection_configuration", "All branch protections", ["enabled", "disabled"]],
+  ["custom_property_values", "Custom property values", ["updated"]],
+  ["org_block", "Blocked users", ["blocked", "unblocked"]],
+  ["personal_access_token_request", "PAT requests", ["created", "approved", "denied", "cancelled"]],
+  ["secret_scanning_alert", "Secret scanning (push protection bypasses)", ["created", "reopened", "resolved", "publicly_leaked", "validated", "assigned", "unassigned"]],
+  ["exemption_request_push_ruleset", "Ruleset bypass requests", ["created", "cancelled", "completed", "response_submitted", "response_dismissed"]],
+  ["exemption_request_secret_scanning", "Push protection bypass requests", ["created", "cancelled", "completed", "response_submitted", "response_dismissed"]],
+  ["bypass_request_push_ruleset", "Ruleset bypass requests (old name)", ["created", "cancelled", "completed", "response_submitted", "response_dismissed"]],
+  ["bypass_request_secret_scanning", "Push protection bypass requests (old name)", ["created", "cancelled", "completed", "response_submitted", "response_dismissed"]],
+];
+
+export const ADMIN_EVENTS = [
+  "push", "branch_protection_rule", "branch_protection_configuration", "repository_ruleset", "repository",
+  "custom_property_values", "label", "org_block", "member", "organization", "team", "membership",
+  "secret_scanning_alert", "exemption_request_push_ruleset", "exemption_request_secret_scanning", "personal_access_token_request",
+];
+
+export const MIRROR_REASONS = [
+  ["repos", "Unticked repos", "everything from a repo that's unticked"],
+  ["events", "Events turned off", "an event unticked, by default or for one repo"],
+  ["actions", "Actions turned off", "single actions switched off"],
+  ["senders", "Excluded senders", "logins on the sender list"],
+  ["bots", "Bots", "dropped by Drop bots"],
+  ["branches", "Other branches", "pushes to anything but the default branch"],
 ];
 
 export const EVENT_ORDER = new Map(WEBHOOK_EVENTS.map(([event], i) => [event, i]));
@@ -59,7 +83,7 @@ export const REASONS = {
   "sender excluded": "sender excluded",
   bot: "bot",
   "not the default branch": "not default branch",
-  "rules unavailable": "rules unreadable, sent anyway",
+  "rules unavailable": "rules unreadable, sent to admin",
 };
 
 export const actionsOf = (event) => WEBHOOK_EVENTS.find(([e]) => e === event)?.[2] ?? [];
