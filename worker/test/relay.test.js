@@ -3,9 +3,10 @@
  */
 
 import { DatabaseSync } from "node:sqlite";
-import { decider, EMPTY_RULES, factsOf, normalizeRules, RELAY_NAME } from "../src/relay-rules.js";
+import { decider, EMPTY_RULES, factsOf, forcedToDefault, normalizeRules, RELAY_NAME } from "../src/relay-rules.js";
+import { adminCard, level } from "../src/admin-cards.js";
 import { DiscordRelay, KEEP_DELIVERIES } from "../src/discord-relay.js";
-import { discordTarget, forward, handleRelay } from "../src/relay.js";
+import { discordTarget, forward, handleRelay, plainTarget } from "../src/relay.js";
 import { handleApp } from "../src/app.js";
 import { HOOK_TTL_MS, readHook, webhookState } from "../src/webhook-admin.js";
 
@@ -59,7 +60,7 @@ console.log("\ndecisions\n");
 {
   const f = (event, payload) => factsOf(event, payload);
   const everything = decider(EMPTY_RULES);
-  check("with no rules everything is sent", everything(f("pull_request", pr("labeled"))).send && everything(f("watch", { action: "started", repository: REPO })).send);
+  check("with no rules everything is sent", everything(f("pull_request", pr("labeled"))).to === "public" && everything(f("watch", { action: "started", repository: REPO })).to === "public");
 
   const d = decider({
     repos: ["Foo-Bar"],
@@ -73,23 +74,23 @@ console.log("\ndecisions\n");
   const at = (name) => ({ ...REPO, name });
   check("an event turned off is dropped", reason("watch", { action: "started", repository: REPO, sender: HUMAN }) === "event off");
   check("a dropped action is dropped", reason("pull_request", pr("labeled")) === "action off");
-  check("dropping closed doesn't drop merges", d(f("pull_request", pr("closed", { merged: true }))).send);
-  check("an unmentioned action is sent", d(f("pull_request", pr("opened"))).send);
+  check("dropping closed doesn't drop merges", d(f("pull_request", pr("closed", { merged: true }))).to === "public");
+  check("an unmentioned action is sent", d(f("pull_request", pr("opened"))).to === "public");
   check("an unticked repo is dropped", reason("issues", { action: "opened", repository: at("Foo-Bar"), sender: HUMAN }) === "repo excluded");
   check("repo names ignore case", reason("issues", { action: "opened", repository: at("foo-bar"), sender: HUMAN }) === "repo excluded");
-  check("an unticked repo name is matched exactly, not as a prefix", d(f("issues", { action: "opened", repository: at("Foo-Bar-Two"), sender: HUMAN })).send);
+  check("an unticked repo name is matched exactly, not as a prefix", d(f("issues", { action: "opened", repository: at("Foo-Bar-Two"), sender: HUMAN })).to === "public");
   check("a repo with its own events uses them", reason("issues", { action: "opened", repository: at("Angelica"), sender: HUMAN }) === "event off for repo");
-  check("its own list replaces the default one", d(f("watch", { action: "started", repository: at("Angelica"), sender: HUMAN })).send && d(f("pull_request", { ...pr("labeled"), repository: at("Angelica") })).send);
+  check("its own list replaces the default one", d(f("watch", { action: "started", repository: at("Angelica"), sender: HUMAN })).to === "public" && d(f("pull_request", { ...pr("labeled"), repository: at("Angelica") })).to === "public");
   check("an action off for one repo", reason("pull_request", { ...pr("opened"), repository: at("quiet-repo") }) === "action off for repo");
-  check("other repos still use the default", d(f("issues", { action: "opened", repository: REPO, sender: HUMAN })).send);
-  check("a private repo isn't dropped for being private", d(f("issues", { action: "opened", repository: { ...REPO, private: true }, sender: HUMAN })).send);
+  check("other repos still use the default", d(f("issues", { action: "opened", repository: REPO, sender: HUMAN })).to === "public");
+  check("a private repo isn't dropped for being private", d(f("issues", { action: "opened", repository: { ...REPO, private: true }, sender: HUMAN })).to === "public");
   check("a listed sender is dropped, whatever the case", reason("issues", { action: "opened", repository: REPO, sender: { login: "some-spammer" } }) === "sender excluded");
   check("a bot is dropped", reason("issues", { action: "opened", repository: REPO, sender: { login: "dependabot[bot]", type: "Bot" } }) === "bot");
   check("a push to another branch is dropped", reason("push", { ref: "refs/heads/feature", repository: REPO, sender: HUMAN }) === "not the default branch");
-  check("a push to the default branch is sent", d(f("push", { ref: "refs/heads/master", repository: REPO, sender: HUMAN })).send);
-  check("a tag push is sent", d(f("push", { ref: "refs/tags/2.8.0", repository: REPO, sender: HUMAN })).send);
-  check("an event with no repo isn't dropped by repo rules", d(f("organization", { action: "member_added", sender: HUMAN })).send);
-  check("an event nobody listed is sent", d(f("sponsorship", { action: "created", repository: REPO, sender: HUMAN })).send);
+  check("a push to the default branch is sent", d(f("push", { ref: "refs/heads/master", repository: REPO, sender: HUMAN })).to === "public");
+  check("a tag push is sent", d(f("push", { ref: "refs/tags/2.8.0", repository: REPO, sender: HUMAN })).to === "public");
+  check("an event with no repo isn't dropped by repo rules", d(f("organization", { action: "member_added", sender: HUMAN })).to === "public");
+  check("an event nobody listed is sent", d(f("sponsorship", { action: "created", repository: REPO, sender: HUMAN })).to === "public");
 }
 
 function fakeRelay() {
@@ -122,7 +123,7 @@ console.log("\nthe Durable Object\n");
 
   const facts = factsOf("pull_request", pr("labeled"));
   let res = await (await call(obj, "/decide", "POST", { id: "d1", at: "2026-11-14T12:00:00Z", facts, text: "labeled PR #1", url: "https://github.com/x/1" })).json();
-  check("with no rules it says send", res.send === true && res.logged === true && res.id === "d1");
+  check("with no rules it goes to the public channel", res.to === "public" && res.logged === true && res.id === "d1");
 
   const saved = await call(obj, "/rules", "PUT", { rules: { events: { pull_request: { drop: ["labeled"] } } }, base: null, by: "admin@example.com", at: "2026-11-14T12:01:00Z" });
   state = await saved.json();
@@ -133,14 +134,14 @@ console.log("\nthe Durable Object\n");
   check("saving over someone else's change is refused", stale.status === 409 && staleBody.updatedBy === "admin@example.com");
 
   res = await (await call(obj, "/decide", "POST", { id: "d2", facts })).json();
-  check("a saved rule applies to the very next delivery", res.send === false && res.reason === "action off");
+  check("a saved rule applies to the very next delivery, mirrored to admin", res.to === "admin" && res.reason === "action off");
 
   await call(obj, "/outcome", "POST", { id: "d1", discord: 429, detail: "You are being rate limited." });
   state = await (await call(obj, "/state")).json();
   const d1 = state.deliveries.find((d) => d.id === "d1");
   check("deliveries come back newest first", state.deliveries[0].id === "d2");
   check("Discord's answer is recorded on the delivery", d1.discord === 429 && d1.detail === "You are being rate limited.");
-  check("a dropped delivery has no Discord answer", state.deliveries[0].discord === null && state.deliveries[0].reason === "action off");
+  check("a mirrored delivery waits on Discord too", state.deliveries[0].discord === "pending" && state.deliveries[0].reason === "action off" && state.deliveries[0].to === "admin");
   check("the entry keeps the facts the preview needs", d1.event === "pull_request" && d1.action === "labeled" && d1.repo === "GT5-Unofficial" && d1.text === "labeled PR #1");
 
   for (let i = 0; i < KEEP_DELIVERIES + 20; i++) await call(obj, "/decide", "POST", { id: `bulk-${i}`, facts });
@@ -148,7 +149,7 @@ console.log("\nthe Durable Object\n");
   check(`only the last ${KEEP_DELIVERIES} are kept`, state.deliveries.length === KEEP_DELIVERIES && state.deliveries[0].id === `bulk-${KEEP_DELIVERIES + 19}`);
 
   res = await (await call(obj, "/decide", "POST", { facts: null })).json();
-  check("a malformed decide request still says send", res.send === true && res.logged === false);
+  check("a malformed decide request goes to admin, never public", res.to === "admin" && res.logged === false);
 }
 
 console.log("\nDiscord\n");
@@ -169,24 +170,25 @@ console.log("\nDiscord\n");
   const sleep = async (ms) => { slept += ms; };
 
   responses.push(Response.json({ message: "You are being rate limited.", retry_after: 1.2 }, { status: 429 }));
-  let out = await forward(env, { event: "push", delivery: "x", raw: "{}" }, { fetchImpl, sleep });
+  let out = await forward(env.DISCORD_WEBHOOK_URL, { event: "push", delivery: "x", raw: "{}" }, { fetchImpl, sleep });
   check("a short rate limit is waited out and retried once", out.ok && calls.length === 2 && slept === 1200, JSON.stringify(out));
 
   calls = []; slept = 0;
   responses.push(Response.json({ message: "slow down", retry_after: 30 }, { status: 429 }));
-  out = await forward(env, { event: "push", delivery: "x", raw: "{}" }, { fetchImpl, sleep });
+  out = await forward(env.DISCORD_WEBHOOK_URL, { event: "push", delivery: "x", raw: "{}" }, { fetchImpl, sleep });
   check("a long rate limit is reported instead of waited out", !out.ok && out.discord === 429 && calls.length === 1 && slept === 0);
 
   calls = [];
   responses.push(Response.json({ message: "slow down", retry_after: 1 }, { status: 429 }), Response.json({ message: "still" , retry_after: 1 }, { status: 429 }));
-  out = await forward(env, { event: "push", delivery: "x", raw: "{}" }, { fetchImpl, sleep });
+  out = await forward(env.DISCORD_WEBHOOK_URL, { event: "push", delivery: "x", raw: "{}" }, { fetchImpl, sleep });
   check("it only retries once", !out.ok && calls.length === 2);
 
-  out = await forward({}, { event: "push", raw: "{}" }, { fetchImpl, sleep });
+  out = await forward(undefined, { event: "push", raw: "{}" }, { fetchImpl, sleep });
   check("without a Discord URL it says so", !out.ok && out.discord === "no url");
 }
 
 const SECRET = "relay-secret";
+const ADMIN_URL = "https://discord.com/api/webhooks/2/admin";
 async function sign(body) {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)));
@@ -232,7 +234,7 @@ console.log("\nthe relay Worker\n");
   check("the ping's event list is kept as the webhook's events", hookState?.source === "ping" && hookState.id === "4242" && hookState.events.join() === "push,pull_request,issues", JSON.stringify(hookState));
 
   r = await deliver(env, "watch", { action: "started", repository: REPO, sender: HUMAN }, { fetchImpl });
-  check("a dropped event never reaches Discord", r.status === 200 && r.body.sent === false && r.body.reason === "event off" && sent.length === 0);
+  check("with no admin channel set, a dropped event goes nowhere", r.status === 200 && r.body.sent === false && r.body.reason === undefined && r.body.to === "admin" && sent.length === 0, JSON.stringify(r.body));
 
   r = await deliver(env, "issues", { action: "opened", repository: REPO, sender: HUMAN, issue: { number: 3, title: "Crash", html_url: "https://github.com/GTNewHorizons/GT5-Unofficial/issues/3" } }, { fetchImpl });
   const hit = sent[0];
@@ -242,7 +244,7 @@ console.log("\nthe relay Worker\n");
 
   const state = await (await call(obj, "/state")).json();
   const top = state.deliveries[0];
-  check("the delivery is logged with Discord's answer", top.event === "issues" && top.send && top.discord === 204);
+  check("the delivery is logged with Discord's answer", top.event === "issues" && top.to === "public" && top.discord === 204);
   check("and with a readable summary", /opened issue #3/.test(top.text ?? ""), top.text);
 
   r = await deliver(env, "issues", { action: "opened", repository: REPO, sender: HUMAN }, { fetchImpl: async () => new Response("bad", { status: 400 }) });
@@ -251,14 +253,18 @@ console.log("\nthe relay Worker\n");
   sent = [];
   const broken = { fetch: async () => { throw new Error("object reset"); } };
   r = await deliver(relayEnv(broken), "watch", { action: "started", repository: REPO, sender: HUMAN }, { fetchImpl });
-  check("if the rules can't be read, the delivery is sent anyway", r.status === 200 && r.body.sent && r.body.reason === "rules unavailable" && sent.length === 1);
+  check("if the rules can't be read and there's no admin channel, nothing is sent", r.status === 200 && !r.body.sent && r.body.reason === "rules unavailable" && sent.length === 0);
 
   sent = [];
-  r = await deliver(relayEnv(null), "watch", { action: "started", repository: REPO, sender: HUMAN }, { fetchImpl });
-  check("and the same without the binding", r.status === 200 && sent.length === 1);
+  r = await deliver(relayEnv(broken, { DISCORD_ADMIN_WEBHOOK_URL: ADMIN_URL }), "watch", { action: "started", repository: REPO, sender: HUMAN }, { fetchImpl });
+  check("with one, it goes to the admin channel and never the public one", r.status === 200 && r.body.to === "admin" && sent.length === 1 && sent[0].url === `${ADMIN_URL}/github`);
+
+  sent = [];
+  r = await deliver(relayEnv(null, { DISCORD_ADMIN_WEBHOOK_URL: ADMIN_URL }), "watch", { action: "started", repository: REPO, sender: HUMAN }, { fetchImpl });
+  check("and the same without the binding", r.status === 200 && sent.length === 1 && sent[0].url === `${ADMIN_URL}/github`);
 
   r = await deliver(env, "issues", { action: "opened", repository: REPO }, { fetchImpl, path: "/other" });
-  check("only / is served", r.status === 404);
+  check("only / and /admin are served", r.status === 404);
 
   const res = await handleRelay(new Request("https://nh-discord-relay.gtnh.workers.dev/"), env, {});
   check("GET is refused", res.status === 405);
@@ -289,7 +295,7 @@ console.log("\nthe dashboard's API\n");
   check("an admin can ask for a re-read", (await app("/api/webhook/hook", { method: "POST" })).status === 200);
 
   const pv = await app("/api/webhook/preview", { method: "POST", body: { rules: { events: { pull_request: { drop: ["labeled"] } } } } });
-  check("the preview re-decides the log against unsaved rules", pv.status === 200 && pv.body.decisions.a.send === false && pv.body.decisions.b.send === true);
+  check("the preview re-decides the log against unsaved rules", pv.status === 200 && pv.body.decisions.a.to === "admin" && pv.body.decisions.b.to === "public", JSON.stringify(pv.body.decisions));
   const after = await app("/api/webhook");
   check("and saves nothing", after.body.updatedAt === null);
 
@@ -329,6 +335,11 @@ console.log("\nreading the webhook's events\n");
 
   read = await readHook(env, null, { token: "t", fetchImpl: github([["/hooks?", () => Response.json([{ id: 1, config: { url: "https://discord.com/x" } }])]]) });
   check("no hook pointing at the relay says so", /No org webhook points/.test(read.error ?? ""));
+  const both = github([["/hooks?", () => Response.json([{ id: 8, config: { url: "https://nh-discord-relay.gtnh.workers.dev/admin" }, events: ["label"] }, HOOK])]]);
+  read = await readHook(env, null, { token: "t", fetchImpl: both, feed: "admin" });
+  check("the admin feed finds the hook pointing at /admin", read.id === "8" && read.events.join() === "label");
+  read = await readHook(env, null, { token: "t", fetchImpl: both });
+  check("and the public feed doesn't mistake it for its own", read.id === "777");
 
   read = await readHook(env, "777", { token: "t", fetchImpl: github([["/hooks", () => new Response("{}", { status: 403 })]]) });
   check("a 403 names the permission DashBot needs", /Webhooks: Read-only/.test(read.error ?? ""), read.error);
@@ -347,6 +358,186 @@ console.log("\nreading the webhook's events\n");
   check("a failed re-read keeps the last known events and shows the error", st.body.hook.events.join() === "push,release" && /Webhooks/.test(st.body.hook.error ?? ""));
   st = await webhookState(env, { token: "t", fetchImpl: ok, forceHook: true, now: new Date(t0.getTime() + HOOK_TTL_MS + 2) });
   check("a forced re-read clears the error", st.body.hook.error === null && st.body.hook.source === "github");
+}
+
+
+console.log("\nthe admin mirror\n");
+{
+  const n = normalizeRules({ mirror: { on: "no", skip: ["bots", "nonsense", "repos", "bots"] } });
+  check("the mirror is on unless switched off with a real false", n.mirror.on === true && normalizeRules({ mirror: { on: false } }).mirror.on === false);
+  check("skipped reasons are known ones, once each, in a fixed order", JSON.stringify(n.mirror.skip) === JSON.stringify(["repos", "bots"]));
+  check("rules saved before the mirror existed mirror everything", JSON.stringify(normalizeRules({ repos: ["A"] }).mirror) === JSON.stringify({ on: true, skip: [] }));
+
+  const f = (event, payload) => factsOf(event, payload);
+  const rules = { repos: ["Secret-Repo"], skipBots: true, events: { watch: { off: true } } };
+  const d = decider(rules);
+  const at = (name) => ({ ...REPO, name });
+  check("a delivery the rules keep goes public", d(f("issues", { action: "opened", repository: REPO, sender: HUMAN })).to === "public");
+  check("an unticked repo goes to admin instead", d(f("issues", { action: "opened", repository: at("Secret-Repo"), sender: HUMAN })).to === "admin");
+  check("and says why", d(f("issues", { action: "opened", repository: at("Secret-Repo"), sender: HUMAN })).reason === "repo excluded");
+  const skipBots = decider({ ...rules, mirror: { skip: ["bots"] } });
+  check("a skipped reason still goes nowhere", skipBots(f("issues", { action: "opened", repository: REPO, sender: { login: "renovate[bot]", type: "Bot" } })).to === null);
+  check("other reasons are still mirrored", skipBots(f("watch", { action: "started", repository: REPO, sender: HUMAN })).to === "admin");
+  const off = decider({ ...rules, mirror: { on: false } });
+  check("with the mirror off, a drop is a drop", off(f("watch", { action: "started", repository: REPO, sender: HUMAN })).to === null);
+  const admin = decider({ repos: ["Secret-Repo"] }, "admin");
+  check("on the admin feed a pass goes to admin", admin(f("label", { action: "created", repository: REPO, sender: HUMAN })).to === "admin");
+  check("and a drop goes nowhere, mirror or not", admin(f("label", { action: "created", repository: at("Secret-Repo"), sender: HUMAN })).to === null);
+}
+
+console.log("\nforce pushes\n");
+{
+  const push = (extra) => ({ ref: "refs/heads/master", forced: true, repository: REPO, ...extra });
+  check("a forced push to the default branch counts", forcedToDefault(push()));
+  check("an ordinary push doesn't", !forcedToDefault(push({ forced: false })));
+  check("a forced push to another branch doesn't", !forcedToDefault(push({ ref: "refs/heads/feature" })));
+  check("deleting the branch doesn't", !forcedToDefault(push({ deleted: true })));
+  check("a tag doesn't", !forcedToDefault(push({ ref: "refs/tags/master" })));
+}
+
+console.log("\none object, two feeds\n");
+{
+  const obj = fakeRelay();
+  await call(obj, "/rules?hook=admin", "PUT", { rules: { skipBots: true }, base: null, by: "a" });
+  const pub = await (await call(obj, "/state")).json();
+  const adm = await (await call(obj, "/state?hook=admin")).json();
+  check("each feed has its own rules", pub.rules.skipBots === false && adm.rules.skipBots === true && pub.feed === "public" && adm.feed === "admin");
+  const facts = factsOf("label", { action: "created", repository: REPO, sender: { login: "label-sync[bot]", type: "Bot" } });
+  await call(obj, "/decide?hook=admin", "POST", { id: "x1", facts });
+  await call(obj, "/decide", "POST", { id: "p1", facts });
+  const a = await (await call(obj, "/state?hook=admin")).json();
+  const p = await (await call(obj, "/state")).json();
+  check("and its own log", a.deliveries.length === 1 && a.deliveries[0].id === "x1" && p.deliveries.length === 1 && p.deliveries[0].id === "p1");
+  check("a bot on the admin feed is dropped there", a.deliveries[0].to === null && a.deliveries[0].reason === "bot");
+  await call(obj, "/hook?hook=admin", "PUT", { id: "99", events: ["label"], source: "ping" });
+  check("and its own hook", (await (await call(obj, "/state?hook=admin")).json()).hook.id === "99" && (await (await call(obj, "/state")).json()).hook === null);
+  const stale = await call(obj, "/rules?hook=admin", "PUT", { rules: {}, base: null, by: "b" });
+  check("a stale save on one feed is a 409 there", stale.status === 409);
+  const fresh = await call(obj, "/rules", "PUT", { rules: {}, base: null, by: "b" });
+  check("without touching the other", fresh.status === 200);
+  for (let i = 0; i < KEEP_DELIVERIES + 5; i++) await call(obj, "/decide?hook=admin", "POST", { id: `a-${i}`, facts });
+  check("trimming one feed's log leaves the other's alone", (await (await call(obj, "/state")).json()).deliveries.length === 1 && (await (await call(obj, "/state?hook=admin")).json()).deliveries.length === KEEP_DELIVERIES);
+}
+
+console.log("\nmoving the old single feed over\n");
+{
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE rules (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL, updated_at TEXT, updated_by TEXT)");
+  db.exec("CREATE TABLE deliveries (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, entry TEXT NOT NULL)");
+  db.exec("CREATE TABLE hook (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL)");
+  db.prepare("INSERT INTO rules VALUES (1, ?, ?, ?)").run(JSON.stringify({ repos: ["Old-Secret"] }), "2026-11-14T00:00:00Z", "admin@example.com");
+  db.prepare("INSERT INTO hook VALUES (1, ?)").run(JSON.stringify({ id: "4242", events: ["push"] }));
+  db.prepare("INSERT INTO deliveries (id, entry) VALUES (?, ?)").run("old", JSON.stringify({ id: "old", event: "push", send: true }));
+  const ctx = { storage: { sql: { exec(q, ...b) { const st = db.prepare(q); if (/^\s*SELECT/i.test(q)) { const rows = st.all(...b); return { toArray: () => rows }; } st.run(...b); return { toArray: () => [] }; } } } };
+  const obj = new DiscordRelay(ctx, {});
+  const st = await (await call(obj, "/state")).json();
+  check("the saved rules become the public feed's", st.rules.repos[0] === "Old-Secret" && st.updatedBy === "admin@example.com" && st.updatedAt === "2026-11-14T00:00:00Z");
+  check("so does the hook", st.hook?.id === "4242");
+  check("and the log", st.deliveries.length === 1 && st.deliveries[0].id === "old");
+  check("the admin feed starts empty", (await (await call(obj, "/state?hook=admin")).json()).deliveries.length === 0);
+  const again = new DiscordRelay(ctx, {});
+  check("starting again changes nothing", (await (await call(again, "/state")).json()).rules.repos[0] === "Old-Secret");
+}
+
+console.log("\ncards\n");
+{
+  const org = { login: "GTNewHorizons" };
+  const card = (event, payload) => adminCard(event, { organization: org, sender: HUMAN, ...payload }, {});
+  const e = (c) => c.message.embeds[0];
+
+  let c = card("repository", { action: "created", repository: { ...REPO, full_name: "GTNewHorizons/New-Mod", name: "New-Mod", html_url: "https://github.com/GTNewHorizons/New-Mod", private: true } });
+  check("a new repo links to it", e(c).url === "https://github.com/GTNewHorizons/New-Mod" && /created/.test(e(c).title) && /Private/.test(e(c).description));
+  c = card("repository", { action: "deleted", repository: { ...REPO, full_name: "GTNewHorizons/Gone" } });
+  check("a deleted repo links to the org's repo list", e(c).url === "https://github.com/orgs/GTNewHorizons/repositories");
+  c = card("repository", { action: "transferred", repository: { ...REPO, full_name: "GTNewHorizons/GT5-Unofficial", owner: { login: "GTNewHorizons" } }, changes: { owner: { from: { user: { login: "someone" } } } } });
+  check("a transfer says where from", /someone/.test(e(c).description));
+
+  c = card("branch_protection_rule", { action: "edited", repository: { ...REPO, full_name: "GTNewHorizons/GT5-Unofficial" }, rule: { id: 7, name: "master", required_approving_review_count: 2 }, changes: { required_approving_review_count: { from: 1 } } });
+  check("a branch protection change links to the rule and says what changed", e(c).url === `${REPO.html_url}/settings/branch_protection_rules/7` && /1.*→.*2/.test(e(c).description));
+  c = card("repository_ruleset", { action: "created", repository: { ...REPO, full_name: "GTNewHorizons/GT5-Unofficial" }, repository_ruleset: { id: 12, name: "Protect master", source_type: "Repository", enforcement: "active" } });
+  check("a repo ruleset links to it", e(c).url === `${REPO.html_url}/rules/12`);
+
+  c = card("push", { ref: "refs/heads/master", forced: true, before: "aaaaaaaaaa", after: "bbbbbbbbbb", compare: "https://github.com/GTNewHorizons/GT5-Unofficial/compare/aaa...bbb", repository: { ...REPO, full_name: "GTNewHorizons/GT5-Unofficial" } });
+  check("a force push links to the compare", e(c).url.endsWith("/compare/aaa...bbb") && /Force-pushed/.test(e(c).title) && /aaaaaaa/.test(e(c).description));
+
+  c = card("custom_property_values", { action: "updated", repository: { ...REPO, full_name: "GTNewHorizons/GT5-Unofficial" }, old_property_values: [{ property_name: "Tier", value: "Core" }], new_property_values: [{ property_name: "Tier", value: "Addon" }, { property_name: "Same", value: "x" }] });
+  check("custom property changes link to the dashboard's page for the repo", e(c).url === "https://nh-dashboard-app.gtnh.workers.dev/custom-properties?view=overview&repo=GT5-Unofficial");
+  check("and list what changed", /Tier.*Core.*→.*Addon/.test(e(c).description) && /Same/.test(e(c).description));
+
+  c = card("label", { action: "edited", repository: { ...REPO, full_name: "GTNewHorizons/GT5-Unofficial" }, label: { name: "Bug Fix", color: "ff0000" }, changes: { name: { from: "bug" } } });
+  check("a label links to that label", e(c).url === `${REPO.html_url}/labels?q=Bug%20Fix` && /bug.*→.*Bug Fix/.test(e(c).description));
+
+  c = card("org_block", { action: "blocked", blocked_user: { login: "spammer", html_url: "https://github.com/spammer" } });
+  check("a block links to the user", e(c).url === "https://github.com/spammer" && /Blocked spammer/.test(e(c).title));
+
+  c = card("member", { action: "edited", repository: { ...REPO, full_name: "GTNewHorizons/GT5-Unofficial" }, member: { login: "dev" }, changes: { old_permission: { from: "read" }, permission: { to: "write" } } });
+  check("a collaborator's permission change links to repo access", e(c).url === `${REPO.html_url}/settings/access` && /read.*→.*write/.test(e(c).description));
+
+  c = card("organization", { action: "member_invited", invitation: { login: null, email: "someone@example.com", role: "direct_member" } });
+  check("an invite by email never shows the email", !JSON.stringify(c).includes("someone@example.com") && e(c).url.endsWith("/people/pending_invitations"));
+
+  c = card("team", { action: "edited", team: { name: "Developers", slug: "developers", html_url: "https://github.com/orgs/GTNewHorizons/teams/developers" }, repository: { ...REPO, full_name: "GTNewHorizons/GT5-Unofficial", permissions: { pull: true, triage: true, push: true, maintain: false, admin: false } }, changes: { repository: { permissions: { from: { pull: true, triage: false, push: false, maintain: false, admin: false } } } } });
+  check("a team's repo permission change says from and to", /read.*→.*write/.test(e(c).description) && e(c).url === `${REPO.html_url}/settings/access`);
+  check("permission levels", level({ admin: true }) === "admin" && level({ pull: true, push: true }) === "write" && level({}) === "none" && level(null) === null);
+
+  c = card("membership", { action: "removed", scope: "team", member: { login: "dev" }, team: { name: "Developers", html_url: "https://github.com/orgs/GTNewHorizons/teams/developers" } });
+  check("a team membership change links to the team's members", e(c).url === "https://github.com/orgs/GTNewHorizons/teams/developers/members" && /removed from team Developers/.test(e(c).title));
+
+  c = card("secret_scanning_alert", { action: "created", repository: { ...REPO, full_name: "GTNewHorizons/GT5-Unofficial" }, alert: { html_url: "https://github.com/GTNewHorizons/GT5-Unofficial/security/secret-scanning/3", push_protection_bypassed: true, push_protection_bypassed_by: { login: "dev" }, secret_type_display_name: "GitHub Token" } });
+  check("a push protection bypass links to the alert", /bypassed/.test(e(c).title) && e(c).url.endsWith("/secret-scanning/3"));
+
+  c = card("personal_access_token_request", { action: "created", personal_access_token_request: { id: 5, owner: { login: "dev" }, permissions_added: { repository: { contents: "write" } } } });
+  check("a PAT request links to the org's requests", e(c).url === "https://github.com/organizations/GTNewHorizons/settings/personal-access-token-requests" && /contents write/.test(e(c).description));
+
+  c = card("something_new", { action: "happened", repository: { ...REPO, full_name: "GTNewHorizons/GT5-Unofficial" } });
+  check("an event with no card of its own still gets one", /something new happened/.test(e(c).title) && e(c).url === REPO.html_url);
+  c = card("team", { action: "edited", team: null, changes: "junk" });
+  check("a payload a card chokes on still gets the generic one", typeof e(c).title === "string");
+
+  c = card("label", { action: "created", repository: { ...REPO, full_name: "GTNewHorizons/GT5-Unofficial" }, label: { name: "@everyone [x](https://evil)", description: "a".repeat(5000) } });
+  check("cards never ping anyone", JSON.stringify(c.message.allowed_mentions) === JSON.stringify({ parse: [] }));
+  check("and stay inside Discord's limits", e(c).title.length <= 256 && (e(c).description ?? "").length <= 4096);
+  check("the sender is the card's author", e(c).author?.name === "Dream-Master");
+}
+
+console.log("\nthe admin feed\n");
+{
+  const obj = fakeRelay();
+  let sent = [];
+  const fetchImpl = async (url, init) => { sent.push({ url, init }); return new Response(null, { status: 204 }); };
+  const env = relayEnv(obj, { DISCORD_ADMIN_WEBHOOK_URL: `${ADMIN_URL}/github` });
+  check("the admin URL loses any /github for cards", plainTarget(`${ADMIN_URL}/github/`) === ADMIN_URL);
+
+  let r = await deliver(env, "ping", { zen: "z", hook_id: 55, hook: { events: ["label", "push"], active: true } }, { fetchImpl, path: "/admin" });
+  check("its ping is kept as the admin feed's hook", r.status === 200 && (await (await call(obj, "/state?hook=admin")).json()).hook.id === "55" && (await (await call(obj, "/state")).json()).hook === null);
+
+  r = await deliver(env, "label", { action: "created", repository: { ...REPO, full_name: "GTNewHorizons/GT5-Unofficial" }, sender: HUMAN, label: { name: "Bug" } }, { fetchImpl, path: "/admin" });
+  const hit = sent[0];
+  const body = JSON.parse(hit?.init.body ?? "{}");
+  check("an admin event is posted as a card to the plain URL", r.status === 200 && r.body.to === "admin" && hit?.url === ADMIN_URL && body.embeds?.[0]?.title?.includes("Label created"));
+  const logged = (await (await call(obj, "/state?hook=admin")).json()).deliveries[0];
+  check("and logged with the card's title and link", logged.text.includes("Label created") && logged.url === `${REPO.html_url}/labels?q=Bug` && logged.discord === 204);
+
+  sent = [];
+  r = await deliver(env, "push", { ref: "refs/heads/master", forced: false, repository: REPO, sender: HUMAN }, { fetchImpl, path: "/admin" });
+  check("an ordinary push on the admin feed is ignored before the rules", r.status === 200 && !r.body.sent && sent.length === 0 && (await (await call(obj, "/state?hook=admin")).json()).deliveries.length === 1);
+  r = await deliver(env, "push", { ref: "refs/heads/master", forced: true, before: "a", after: "b", compare: "https://github.com/x/compare", repository: REPO, sender: HUMAN }, { fetchImpl, path: "/admin/" });
+  check("a forced one goes through", r.body.to === "admin" && sent.length === 1);
+
+  r = await deliver(relayEnv(obj, { GITHUB_ADMIN_WEBHOOK_SECRET: "other" }), "label", { action: "created", repository: REPO }, { fetchImpl, path: "/admin" });
+  check("the admin feed checks its own secret when it has one", r.status === 401);
+
+  await call(obj, "/rules?hook=admin", "PUT", { rules: { senders: ["Dream-Master"] }, base: null, by: "a" });
+  sent = [];
+  r = await deliver(env, "label", { action: "deleted", repository: REPO, sender: HUMAN, label: { name: "Bug" } }, { fetchImpl, path: "/admin" });
+  check("the admin feed's own rules apply", !r.body.sent && r.body.reason === "sender excluded" && sent.length === 0);
+
+  sent = [];
+  r = await deliver(env, "watch", { action: "started", repository: { ...REPO, name: "Secret" }, sender: HUMAN }, { fetchImpl });
+  await call(obj, "/rules", "PUT", { rules: { repos: ["Secret"] }, base: null, by: "a" });
+  sent = [];
+  r = await deliver(env, "issues", { action: "opened", repository: { ...REPO, name: "Secret" }, sender: HUMAN }, { fetchImpl });
+  check("a public delivery the rules drop is mirrored to admin with Discord's formatting", r.body.to === "admin" && sent.length === 1 && sent[0].url === `${ADMIN_URL}/github` && sent[0].init.body === r.raw);
 }
 
 console.log(`\n${pass} passed, ${fail} failed\n`);

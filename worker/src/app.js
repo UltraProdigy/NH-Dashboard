@@ -244,14 +244,14 @@ async function route(request, env, ctx, url, who) {
     if (!env.DISCORD_RELAY) return json({ error: "relay not bound" }, 503);
     if (path === "/api/webhook") {
       if (request.method !== "GET") return json({ error: "GET only" }, 405);
-      const { status, body } = await webhookState(env);
+      const { status, body } = await webhookState(env, { feed: url.searchParams.get("hook") });
       return json(body, status);
     }
     if (!["/api/webhook/rules", "/api/webhook/preview", "/api/webhook/hook"].includes(path)) return json({ error: "not found" }, 404);
     if (request.method !== "POST") return json({ error: "POST only" }, 405);
     if (request.headers.get("origin") !== url.origin) return json({ error: "bad origin" }, 403);
     if (path === "/api/webhook/hook") {
-      const { status, body } = await webhookState(env, { forceHook: true });
+      const { status, body } = await webhookState(env, { forceHook: true, feed: url.searchParams.get("hook") });
       return json(body, status);
     }
     const sent = await request.json().catch(() => null);
