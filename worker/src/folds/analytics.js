@@ -20,31 +20,24 @@ import {
   isoBound,
   pct,
   round1,
-  weekKey,
 } from "../../../src/shared/analytics-rules.js";
 import { periodsFor } from "../periods.js";
+import {
+  approvedPRs,
+  approvers as approversOf,
+  bucketKey,
+  changesRequestedPRs,
+  firstPROf,
+  firstReview as firstReviewOf,
+  hours,
+  prId,
+} from "./derive.js";
 
 const DAY = 86_400_000;
-
-const hours = (from, to) => (Date.parse(to) - Date.parse(from)) / 1000 / 3600;
 
 const ascending = (list) => list.sort((a, b) => a - b);
 
 const inPeriod = (ts, p) => ts != null && ts >= p.from && ts < p.to;
-
-function keys() {
-  const weeks = new Map();
-  return {
-    day: (ts) => ts.slice(0, 10),
-    month: (ts) => ts.slice(0, 7),
-    week: (ts) => {
-      const d = ts.slice(0, 10);
-      let k = weeks.get(d);
-      if (k === undefined) weeks.set(d, (k = weekKey(new Date(`${d}T00:00:00Z`))));
-      return k;
-    },
-  };
-}
 
 function bucketIn(map, b, t) {
   let e = map.get(b);
@@ -91,55 +84,20 @@ function grossing(prs, field) {
     }));
 }
 
-export function analyticsFold({ pull_requests: prs, reviews }, now = Date.now()) {
+export function analyticsFold(rows, now = Date.now()) {
+  const prs = rows.pull_requests;
   const periods = periodsFor(now);
   const dayCutoff = now - DAY_SERIES_DAYS * DAY;
   const dayFrom = isoBound(dayCutoff);
   const heatFrom = isoBound(now - HEATMAP_DAYS * DAY);
-  const key = keys();
-  const idOf = (repo, number) => `${repo}\u0000${number}`;
+  const key = bucketKey;
+  const idOf = prId;
 
-  const byId = new Map(prs.map((p) => [idOf(p.repo, p.number), p]));
-
-  // One approval per reviewer per PR, dated to their first. Taken from the
-  // reviews alone, as the SQL does, so a review whose PR row is missing still
-  // counts towards the approval totals.
-  const approvers = new Map();
-  const firstReview = new Map();
-  const changed = new Set();
-  for (const r of reviews) {
-    if (isBot(r.author)) continue;
-    const id = idOf(r.repo, r.pr_number);
-    if (r.state === "CHANGES_REQUESTED") changed.add(id);
-    if (r.submitted_at == null) continue;
-    if (r.state === "APPROVED") {
-      const k = `${id}\u0000${r.author}`;
-      const prev = approvers.get(k);
-      if (!prev) approvers.set(k, { id, login: r.author, at: r.submitted_at });
-      else if (r.submitted_at < prev.at) prev.at = r.submitted_at;
-    }
-    const pr = byId.get(id);
-    if (pr && r.author !== pr.author) {
-      const prev = firstReview.get(id);
-      if (prev === undefined || r.submitted_at < prev) firstReview.set(id, r.submitted_at);
-    }
-  }
-  const approved = new Set();
-  for (const a of approvers.values()) approved.add(a.id);
-
-  // A person's first PR, ties on the same second broken by `repo#number` as text.
-  const firstOf = new Map();
-  for (const p of prs) {
-    if (isBot(p.author)) continue;
-    const prev = firstOf.get(p.author);
-    if (
-      !prev ||
-      p.created_at < prev.created_at ||
-      (p.created_at === prev.created_at && `${p.repo}#${p.number}` < `${prev.repo}#${prev.number}`)
-    ) {
-      firstOf.set(p.author, p);
-    }
-  }
+  const approvers = approversOf(rows);
+  const approved = approvedPRs(rows);
+  const firstReview = firstReviewOf(rows);
+  const changed = changesRequestedPRs(rows);
+  const firstOf = firstPROf(rows);
 
   const totals = { prs: 0, merged: 0, open: 0, closed: 0 };
   const repoNames = new Set();
