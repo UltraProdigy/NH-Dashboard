@@ -17,9 +17,9 @@
  */
 
 import { analyticsFold } from "./folds/analytics.js";
+import { contributorsFold } from "./folds/contributors.js";
 import { issuesFold } from "./folds/issues.js";
 import { reposFold } from "./folds/repos.js";
-import { contributors } from "./panels/contributors.js";
 import {
   approvedUnmerged,
   changesRequested,
@@ -92,7 +92,7 @@ import { loadRows } from "./rows.js";
  * Still outside: `issueMetrics` and `activeDays`, neither blocked on data.
  */
 const PANELS = {
-  contributors: { fn: contributors, reads: ["pull_requests", "reviews", "issues"], hourly: true },
+  contributors: { fold: contributorsFold, reads: ["pull_requests", "reviews", "issues"], hourly: true },
   // A `fold` panel is computed in JS from rows loaded once per recompute (see
   // rows.js) instead of querying D1 itself.
   analytics: { fold: analyticsFold, reads: ["pull_requests", "reviews"], hourly: true },

@@ -11,7 +11,8 @@
 
 const COLUMNS = {
   pull_requests: `repo, number, title, author, created_at, updated_at, merged_at,
-    closed_at, state, additions, deletions, commits, comments, thumbs_up, thumbs_down`,
+    closed_at, state, additions, deletions, commits, comments, thumbs_up, thumbs_down,
+    reviews_truncated`,
   reviews: "repo, pr_number, author, state, submitted_at",
   issues: `repo, number, title, author, created_at, updated_at, closed_at, state,
     state_reason, labels, assignees, comments, first_response_at, first_responder,

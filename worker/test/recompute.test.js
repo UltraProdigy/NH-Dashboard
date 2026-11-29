@@ -194,7 +194,7 @@ async function main() {
       prepare(sql) {
         // Break only the panel's first query, leaving the meta reads and
         // writes intact — a panel bug, not a database outage.
-        if (sql.includes("FROM pull_requests\n     WHERE author IS NOT NULL")) {
+        if (sql.includes("FROM labels\n        ORDER BY position, name")) {
           throw new Error("simulated panel failure");
         }
         return d1(db).prepare(sql);
@@ -202,15 +202,15 @@ async function main() {
     },
   };
   const afterFail = await recompute(broken);
-  check("failure is reported", !!afterFail.failed?.contributors);
+  check("failure is reported", !!afterFail.failed?.byLabel);
   check("the other panels still built", !!afterFail.built?.analytics);
-  check("previous blob still served", !!db.prepare("SELECT json FROM panel_cache WHERE name='contributors'").get()?.json);
-  check("and keeps its old computed_at", stamps(db).get("contributors") === snap.get("contributors"));
-  check("and is recorded as behind", JSON.parse(get(db, "behind")).includes("contributors"),
+  check("previous blob still served", !!db.prepare("SELECT json FROM panel_cache WHERE name='byLabel'").get()?.json);
+  check("and keeps its old computed_at", stamps(db).get("byLabel") === snap.get("byLabel"));
+  check("and is recorded as behind", JSON.parse(get(db, "behind")).includes("byLabel"),
         get(db, "behind"));
   const retry = await recompute(env);
   check("the next tick retries only the failed panel",
-        sameSet(Object.keys(retry.built), ["contributors"]), Object.keys(retry.built).join());
+        sameSet(Object.keys(retry.built), ["byLabel"]), Object.keys(retry.built).join());
 
   console.log("\nthe instant path rebuilds only the cheap panels");
   // The delivery path rebuilds the instant tier and leaves the rest to the

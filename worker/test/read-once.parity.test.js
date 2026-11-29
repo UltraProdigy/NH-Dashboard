@@ -12,9 +12,11 @@
 import { DatabaseSync } from "node:sqlite";
 
 import { analytics } from "../src/panels/analytics.js";
+import { contributors } from "../src/panels/contributors.js";
 import { issues } from "../src/panels/issues.js";
 import { repos } from "../src/panels/repos.js";
 import { analyticsFold } from "../src/folds/analytics.js";
+import { contributorsFold } from "../src/folds/contributors.js";
 import * as derive from "../src/folds/derive.js";
 import { issuesFold } from "../src/folds/issues.js";
 import { reposFold } from "../src/folds/repos.js";
@@ -29,6 +31,12 @@ const PANELS = [
   { name: "analytics", sql: analytics, fold: analyticsFold, tables: ["pull_requests", "reviews"] },
   { name: "issues", sql: issues, fold: issuesFold, tables: ["issues"] },
   { name: "repos", sql: repos, fold: reposFold, tables: ["pull_requests", "reviews", "issues"] },
+  {
+    name: "contributors",
+    sql: contributors,
+    fold: contributorsFold,
+    tables: ["pull_requests", "reviews", "issues"],
+  },
 ];
 const TABLES = [...new Set(PANELS.flatMap((p) => p.tables))];
 
