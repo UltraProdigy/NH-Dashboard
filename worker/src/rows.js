@@ -1,0 +1,28 @@
+/**
+ * Every row the folded panels need, read once per recompute.
+ *
+ * A fold reads its tables from here instead of querying D1 itself, so a full
+ * build costs one scan of each table rather than one per figure, and a second
+ * view of the same numbers costs no reads at all.
+ *
+ * Read through the scoped handle, so excluded repos are gone before any fold
+ * sees them.
+ */
+
+const COLUMNS = {
+  pull_requests: `repo, number, title, author, created_at, updated_at, merged_at,
+    closed_at, state, additions, deletions, commits, comments, thumbs_up, thumbs_down`,
+  reviews: "repo, pr_number, author, state, submitted_at",
+};
+
+export const LOADABLE = Object.keys(COLUMNS);
+
+export async function loadRows(db, tables) {
+  const out = {};
+  await Promise.all(
+    tables.map(async (t) => {
+      out[t] = (await db.prepare(`SELECT ${COLUMNS[t]} FROM ${t}`).all()).results;
+    }),
+  );
+  return out;
+}

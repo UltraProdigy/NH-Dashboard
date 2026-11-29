@@ -11,12 +11,12 @@
  * cached copy was computed. A tick that only saw CI runs rebuilds `ciHealth`
  * and nothing else.
  *
- * The `hourly` panels are 11.8M of the 12M rows a full build reads, and
- * they chart months and years, so they are rebuilt at most once an hour even
- * when their tables move every tick.
+ * The `hourly` panels are most of the rows a full build reads, and they chart
+ * months and years, so they are rebuilt at most once an hour even when their
+ * tables move every tick.
  */
 
-import { analytics } from "./panels/analytics.js";
+import { analyticsFold } from "./folds/analytics.js";
 import { contributors } from "./panels/contributors.js";
 import {
   approvedUnmerged,
@@ -31,6 +31,7 @@ import { drilldown } from "./panels/drilldown.js";
 import { repos } from "./panels/repos.js";
 import { facetRows } from "./search.js";
 import { scopedDb } from "./scope.js";
+import { loadRows } from "./rows.js";
 
 /**
  * Panels served from `panel_cache`, by name.
@@ -92,7 +93,9 @@ import { scopedDb } from "./scope.js";
  */
 const PANELS = {
   contributors: { fn: contributors, reads: ["pull_requests", "reviews", "issues"], hourly: true },
-  analytics: { fn: analytics, reads: ["pull_requests", "reviews"], hourly: true },
+  // A `fold` panel is computed in JS from rows loaded once per recompute (see
+  // rows.js) instead of querying D1 itself.
+  analytics: { fold: analyticsFold, reads: ["pull_requests", "reviews"], hourly: true },
   approvedUnmerged: { fn: approvedUnmerged, reads: ["pull_requests", "reviews", "labels"] },
   changesRequested: { fn: changesRequested, reads: ["pull_requests", "reviews", "labels"] },
   needsRelease: { fn: needsRelease, reads: ["repos", "commits", "releases", "pull_requests"] },
@@ -389,10 +392,17 @@ export async function recompute(env, { force = false } = {}) {
   // a new panel cannot forget. See scope.js.
   const db = scopedDb(env.DB, env);
 
+  // Loaded on the first fold panel that is due, then shared by the rest.
+  let rows = null;
+  const folding = due.filter((name) => PANELS[name].fold);
+  const rowsFor = () =>
+    (rows ??= loadRows(db, [...new Set(folding.flatMap((name) => PANELS[name].reads))]));
+
   for (const name of due) {
     const started = Date.now();
     try {
-      const result = await PANELS[name].fn(db, now);
+      const panel = PANELS[name];
+      const result = panel.fold ? panel.fold(await rowsFor(), now) : await panel.fn(db, now);
       const ms = Date.now() - started;
 
       for (const row of rowsOf(name)) {
@@ -424,6 +434,7 @@ export async function recompute(env, { force = false } = {}) {
       // so the next tick sees it as due and tries again.
       failed[name] = String(err);
     }
+    if (name === folding.at(-1)) rows = null;
   }
 
   // After the rebuild rather than before it, so a run that would have been

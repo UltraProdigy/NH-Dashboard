@@ -23,7 +23,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKER = path.join(HERE, "..");
 
 const BUDGET = {
-  fullBuild: 13_000_000,
+  fullBuild: 7_500_000,
   cleanTick: 100,
   instantPullRequest: 5_000,
   facets: 10,

@@ -1,0 +1,145 @@
+/**
+ * The folded panels must produce exactly what their SQL panels produce.
+ *
+ *   node --experimental-sqlite worker/test/read-once.parity.test.js
+ *
+ * Both run over the same database (worker/prod.sql or seed.sql) at the same
+ * fixed clock, and the cached JSON must be byte-identical. Also run with an
+ * exclusion list, through the scoped handle, to prove the fold sees the same
+ * repos the SQL does. Skips when there is no data file.
+ */
+
+import { DatabaseSync } from "node:sqlite";
+
+import { analytics } from "../src/panels/analytics.js";
+import { analyticsFold } from "../src/folds/analytics.js";
+import { loadRows } from "../src/rows.js";
+import { scopedDb } from "../src/scope.js";
+import { BOT_PATTERN, isBotSql } from "../../src/shared/contributor-rules.js";
+import { d1, dataFile, dataName, loadData } from "./fixture.js";
+
+const DAY = 86_400_000;
+
+let pass = 0;
+let fail = 0;
+
+function check(name, ok, detail = "") {
+  if (ok) pass++;
+  else fail++;
+  console.log(`  ${ok ? "ok  " : "FAIL"}  ${name}${!ok && detail ? ` — ${detail}` : ""}`);
+}
+
+/** The first few paths where two values differ, for a readable failure. */
+function differences(a, b, at = "", out = []) {
+  if (out.length >= 8) return out;
+  if (Object.is(a, b)) return out;
+  if (a && b && typeof a === "object" && typeof b === "object") {
+    const ka = Object.keys(a);
+    const kb = Object.keys(b);
+    if (ka.join() !== kb.join()) out.push(`${at || "."}: keys [${ka}] vs [${kb}]`);
+    for (const k of ka) if (k in b) differences(a[k], b[k], `${at}.${k}`, out);
+    return out;
+  }
+  out.push(`${at}: sql ${JSON.stringify(a)} vs fold ${JSON.stringify(b)}`);
+  return out;
+}
+
+function checkBotRule(db) {
+  const logins = db
+    .prepare(
+      `SELECT DISTINCT author AS a FROM pull_requests
+        UNION SELECT DISTINCT author FROM reviews`,
+    )
+    .all()
+    .map((r) => r.a);
+  const stmt = db.prepare(`SELECT ${isBotSql("a")} AS bot FROM (SELECT ? AS a)`);
+  const diffs = logins.filter((l) => (!l || BOT_PATTERN.test(l)) !== (stmt.get(l).bot === 1));
+  check(`bot rule agrees across ${logins.length} logins`, diffs.length === 0, diffs.slice(0, 5).join(", "));
+}
+
+// Hours are whole-second differences on both sides, which is only exact while
+// no compared timestamp carries a fraction, and string bounds only work on a
+// fixed width.
+function checkTimestamps(db) {
+  const cols = [
+    ["pull_requests", "created_at"],
+    ["pull_requests", "updated_at"],
+    ["pull_requests", "merged_at"],
+    ["pull_requests", "closed_at"],
+    ["reviews", "submitted_at"],
+  ];
+  const bad = cols.filter(
+    ([t, c]) =>
+      db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM ${t}
+            WHERE ${c} IS NOT NULL AND (${c} LIKE '%.%' OR length(${c}) <> 20 OR ${c} NOT LIKE '%Z')`,
+        )
+        .get().n > 0,
+  );
+  check("every compared timestamp is fixed-width whole seconds", bad.length === 0, bad.join(" "));
+}
+
+async function compare(label, handle, now) {
+  const t0 = Date.now();
+  const want = await analytics(handle, now);
+  const sqlMs = Date.now() - t0;
+
+  const t1 = Date.now();
+  const rows = await loadRows(handle, ["pull_requests", "reviews"]);
+  const t2 = Date.now();
+  const got = analyticsFold(rows, now);
+  const foldMs = Date.now() - t2;
+
+  const a = JSON.stringify(want);
+  const b = JSON.stringify(got);
+  check(
+    `analytics, ${label}: fold is byte-identical to SQL (${(b.length / 1024).toFixed(0)} KB; ` +
+      `sql ${sqlMs}ms, load ${t2 - t1}ms, fold ${foldMs}ms; ` +
+      `${rows.pull_requests.length} PRs, ${rows.reviews.length} reviews)`,
+    a === b,
+    differences(want, got).join("\n          "),
+  );
+  return { want, rows };
+}
+
+async function main() {
+  if (!dataFile()) {
+    console.log("\nskipped: needs worker/prod.sql or worker/seed.sql, neither committed\n");
+    return;
+  }
+
+  console.log(`\nread-once parity on ${dataName()}\n`);
+  const db = new DatabaseSync(":memory:");
+  loadData(db);
+
+  checkBotRule(db);
+  checkTimestamps(db);
+
+  // The export's own clock, so day counts read as they did in production, and
+  // a second one 400 days earlier so every window boundary moves.
+  const checked = db.prepare("SELECT value FROM meta WHERE key = 'checked_at'").get()?.value;
+  const now = checked ? Date.parse(checked) : Date.now();
+  const raw = d1(db);
+
+  const { want } = await compare("export clock", raw, now);
+  await compare("400 days earlier", raw, now - 400 * DAY);
+
+  // Exclude the busiest repos, so the scoped handle has something to remove.
+  const busiest = want.byWindow.all.topRepos.slice(0, 3).map((r) => r.repo);
+  const scoped = scopedDb(raw, { NH_INGEST_EXCLUDE: busiest.join(",") });
+  const { rows } = await compare(`excluding ${busiest.join(", ")}`, scoped, now);
+  check(
+    "the scoped load really dropped them",
+    !rows.pull_requests.some((p) => busiest.includes(p.repo)) &&
+      !rows.reviews.some((r) => busiest.includes(r.repo)),
+  );
+
+  console.log(`\n${pass} passed, ${fail} failed\n`);
+  process.exit(fail ? 1 : 0);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

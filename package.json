@@ -57,7 +57,8 @@
     "test:dream-filters": "node --experimental-sqlite worker/test/dream-filters.test.js",
     "test:team-activity": "node --experimental-sqlite worker/test/team-activity.test.js",
     "test:team-management": "node --experimental-sqlite worker/test/team-management.test.js",
-    "test:rows-read": "node --experimental-sqlite worker/test/rows-read.test.js"
+    "test:rows-read": "node --experimental-sqlite worker/test/rows-read.test.js",
+    "test:parity:read-once": "node --experimental-sqlite worker/test/read-once.parity.test.js"
   },
   "engines": {
     "node": ">=20.6"
