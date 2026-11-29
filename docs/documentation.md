@@ -243,8 +243,9 @@ that the cached panels hide. Set secrets with `wrangler secret put NAME` (add
 `-c wrangler.app.toml` for the app) or in the Cloudflare dashboard; they
 survive deploys.
 
-`nh-discord-relay` has its own two, `GITHUB_WEBHOOK_SECRET` (the org webhook's,
-not the App's) and `DISCORD_WEBHOOK_URL`, and deploys between the other two
+`nh-discord-relay` has its own: `GITHUB_WEBHOOK_SECRET` (the org webhook's,
+not the App's), `DISCORD_WEBHOOK_URL`, `DISCORD_ADMIN_WEBHOOK_URL` and,
+optionally, `GITHUB_ADMIN_WEBHOOK_SECRET`. It deploys between the other two
 because the app binds its Durable Object.
 
 ### Login and roles
@@ -3345,14 +3346,21 @@ part failing. `test:permissions` covers the history and the team settings,
 ## GitHub Webhook
 
 Under Admin Resources, after Custom Properties. Decides which GitHub events reach the
-Discord channel. The org-level webhook posts to a relay Worker instead of
-straight to Discord; the relay drops whatever the rules say to drop and passes
-the rest to Discord's `/github` endpoint byte for byte, so the messages look
-exactly as they did when GitHub posted to Discord directly. Admin-only, like
+two Discord channels. The org-level webhook posts to a relay Worker instead of
+straight to Discord; the relay keeps whatever the rules say to keep out of the
+public channel and passes the rest to Discord's `/github` endpoint byte for
+byte, so the messages look exactly as they did when GitHub posted to Discord
+directly. What it keeps out goes to the admin channel instead (the **admin
+mirror**). A second org webhook, for admin events Discord can't draw, posts to
+the same relay and comes out in the admin channel as cards. Admin-only, like
 the rest of Admin Resources.
 
-The plan, with what was decided and why, is the "GitHub Webhook Plan" project
-doc.
+The page has a **Public channel / Admin channel** switch at the top. Each has
+its own rules, event list and log; unsaved changes on the one you're not
+looking at are kept, and marked with a dot on its button.
+
+The plans, with what was decided and why, are the "GitHub Webhook Plan" and
+"Admin Channel Plan" project docs.
 
 ### The rules
 
@@ -3369,9 +3377,57 @@ event the webhook already sends, reaches Discord until someone turns it off.
 | Pushes | `push` to anything but the default branch, when set to default branch only. Tag pushes always pass this rule |
 
 They're checked in that order and the first one that matches is the reason
-recorded. Repo names are matched exactly and ignore case. Events with no
+recorded. On the admin webhook the push rule doesn't apply (see below). Repo names are matched exactly and ignore case. Events with no
 repository (org-level ones) only go through the default events, senders and
 bots. The logic is `decider` in `worker/src/relay-rules.js`.
+
+### The admin mirror
+
+On the public webhook, a delivery the rules drop goes to the admin channel
+(`DISCORD_ADMIN_WEBHOOK_URL` + `/github`) instead, unchanged. **Admin mirror…**
+on the Relay card opens a modal with a switch for the whole mirror and a box
+per kind of drop: unticked repos, events off, actions off, excluded senders,
+bots, other branches. An unticked kind still goes nowhere. It's stored in the
+rules as `mirror: { on, skip }` and saved with them; rules saved before it
+existed mirror everything.
+
+So a public delivery ends up in one of three places, recorded on the log entry
+as `to`: `public`, `admin` or `null`. The log shows mirrored ones as
+`admin · <reason>`, with a **To admin** filter.
+
+### The admin webhook
+
+A second org webhook posts to `https://nh-discord-relay.gtnh.workers.dev/admin`,
+signed with `GITHUB_ADMIN_WEBHOOK_SECRET` (or `GITHUB_WEBHOOK_SECRET` when that
+isn't set). Discord's `/github` endpoint ignores most of these events, so the
+relay draws each one itself (`worker/src/admin-cards.js`) as an embed and posts
+it to the admin channel's plain webhook URL. Every card links to what changed,
+names who did it, and never pings anyone.
+
+| Event | Card links to |
+|---|---|
+| `push` | The compare view. Only force pushes to the default branch (`forcedToDefault`); every other push is answered and ignored before the rules, and isn't logged |
+| `branch_protection_rule`, `branch_protection_configuration` | The rule, or the repo's branch settings |
+| `repository_ruleset` | The ruleset (repo or org level), or the rules settings when deleted |
+| `repository` | The repo; the org's repo list when deleted. Renames, transfers and visibility say from and to |
+| `custom_property_values` | The repo on the dashboard's Custom Properties page (`DASHBOARD_URL`), listing old → new |
+| `label` | The repo's labels filtered to that label |
+| `org_block` | The user, plus the org's blocked users page |
+| `member` | The repo's access settings, with the permission or its change |
+| `organization` | Pending invitations, the person in org People, or their profile. An invite by email never shows the address |
+| `team`, `membership` | The team, its members, or the repo's access settings for repo access and permission changes |
+| `secret_scanning_alert` | The alert. A push-protection bypass is called out |
+| `exemption_request_*`, `bypass_request_*` | The request |
+| `personal_access_token_request` | The org's PAT requests page |
+
+Anything else gets a generic card (event, action, repo or org) rather than
+vanishing, and so does a payload a card's formatter chokes on. The admin
+webhook has its own rules, same shape as the public ones; a drop there goes
+nowhere.
+
+GitHub may only offer `personal_access_token_request` to GitHub Apps; if the org
+webhook doesn't list it, it isn't coming. Don't subscribe both webhooks to the
+same event, or it posts twice.
 
 ### Which events are listed
 
@@ -3387,8 +3443,12 @@ best first:
    most every 10 minutes (`HOOK_TTL_MS`), or straight away with **Re-read**.
 2. **From the ping.** GitHub's `ping` carries the hook's event list, and the
    relay keeps it. A re-read that fails keeps whatever was last known.
-3. **Neither.** Every event in `web/js/webhook-catalog.js` plus anything seen in
-   the log is listed, and the same when the hook sends everything (`*`).
+3. **Neither.** Every event in `web/js/webhook-catalog.js` (`ADMIN_EVENTS` for
+   the admin webhook) plus anything seen in the log is listed, and the same
+   when the hook sends everything (`*`).
+
+The admin webhook is the one whose URL ends in `/admin`; the public one is any
+other pointing at `nh-discord-relay`.
 
 A rule for an event the webhook has since stopped sending stays, marked "not
 subscribed", so it can be cleared. Actions come from the catalog plus whatever
@@ -3397,7 +3457,8 @@ has been seen.
 ### The page
 
 - **Relay**: when the last delivery came in, the last 24 hours received, sent,
-  dropped and failed at Discord, and where the event list came from.
+  mirrored to admin (public only), dropped and failed at Discord, where the
+  event list came from, and on the public side the admin mirror's state.
 - **Repos**: every non-archived repo in the org (from `/api/releases/repos`),
   plus any seen in the log or named in the rules that aren't in that list any
   more, marked "gone". A tick box each, a filter box, All / Sending / Unticked /
@@ -3425,7 +3486,9 @@ be made again rather than silently overwriting theirs.
 
 A third Worker, `nh-discord-relay` (`worker/wrangler.relay.toml`,
 `src/relay.js`), with a Durable Object, `DiscordRelay`, holding the rules, the
-hook's event list and the log. There is one instance, named `discord-relay`.
+hook's event list and the log for each webhook (`public`, `admin`). There is
+one instance, named `discord-relay`. What it held before the admin webhook
+existed became the public webhook's the first time it started.
 The app Worker binds it by `script_name` as `DISCORD_RELAY`, like `EVENT_LOG`.
 
 Per delivery the relay:
@@ -3435,30 +3498,38 @@ Per delivery the relay:
 2. Asks the object to decide. It applies the rules, records the delivery and
    the reason, and answers. Rules are read from the object on every delivery,
    so a save applies from the next one.
-3. On send, POSTs GitHub's raw body with `X-GitHub-Event`, `X-GitHub-Delivery`
-   and GitHub's `User-Agent` to `DISCORD_WEBHOOK_URL` + `/github`. A rate limit
+3. To the public channel or a mirror, POSTs GitHub's raw body with
+   `X-GitHub-Event`, `X-GitHub-Delivery` and GitHub's `User-Agent` to
+   `DISCORD_WEBHOOK_URL` or `DISCORD_ADMIN_WEBHOOK_URL` + `/github`. For the
+   admin webhook, POSTs the card to `DISCORD_ADMIN_WEBHOOK_URL`. A rate limit
    of 4 seconds or less is waited out and retried once.
 4. Records Discord's status on the entry through `waitUntil`.
 
-**It fails open.** If the object can't be reached, the delivery is sent anyway
-and logged by Workers Logs only. That's the behaviour from before the relay,
-which is the safer of the two ways to be wrong.
+**It fails to the admin channel.** If the object can't be reached, a delivery
+goes to the admin channel and is logged by Workers Logs only, never to the
+public channel, since it's the rules that keep things out of that one. With no
+admin URL set it's dropped. An admin-webhook delivery is sent to the admin
+channel either way.
 
 **A Discord failure is a GitHub failure.** When Discord refuses (or rate-limits
 for longer than the relay will wait) the relay answers GitHub with a 502, so the
 delivery shows as failed on the org webhook's Recent Deliveries page and can be
-redelivered from there. Nothing redelivers them automatically.
+redelivered from there. Nothing redelivers them automatically. A mirror or
+card with no admin URL set is the exception: that's a setting to fix, so
+GitHub is told it went fine.
 
 It's separate from the `nh-dashboard` webhook Worker on purpose: a dashboard
 deploy or a D1 problem can't stop the Discord feed. It doesn't use D1 at all, so
 it can't stamp a table or cost anything against the rows-read budget. The
-object keeps the newest 500 deliveries (`KEEP_DELIVERIES`) and trims on every
-insert.
+object keeps the newest 500 deliveries per webhook (`KEEP_DELIVERIES`) and
+trims on every insert.
 
 ### The API
 
 All of these refuse anyone not on the admin team, and the POSTs need the
-dashboard's own `Origin`.
+dashboard's own `Origin`. Each takes the webhook as `hook` (`public`, the
+default, or `admin`): in the query on the GET and `/hook`, in the body on the
+others.
 
 | Route | Does |
 |---|---|
@@ -3492,12 +3563,28 @@ is always the one `decider` expects.
 
 To roll back, put the Discord URL back on the org webhook.
 
+For the admin channel:
+
+1. Make a Discord webhook in the admin channel and set it on the relay as
+   `DISCORD_ADMIN_WEBHOOK_URL`. Set `GITHUB_ADMIN_WEBHOOK_SECRET` too if the
+   admin webhook gets its own secret.
+2. Deploy the relay, then the app Worker.
+3. Add an org webhook: payload URL
+   `https://nh-discord-relay.gtnh.workers.dev/admin`, `application/json`, the
+   secret, and the events in the table above.
+4. Take any of those events off the public webhook.
+
+Until step 1, mirrored deliveries are logged with Discord `no url` and go
+nowhere.
+
 ### Testing
 
-`npm run test:relay` covers the rules (repo overrides included), the object
-(logging, trimming, the hook's event list, the 409), forwarding and the
-rate-limit retry, failing open, reading the hook from GitHub, and the API's
-refusals and preview, against a SQLite shim, a fake GitHub and a fake Discord.
+`npm run test:relay` covers the rules (repo overrides included), the mirror,
+the object (two webhooks side by side, moving the old single set over, logging,
+trimming, the hook's event list, the 409), forwarding and the rate-limit retry,
+the admin webhook's force-push filter and cards, failing to the admin channel,
+reading each hook from GitHub, and the API's refusals and preview, against a
+SQLite shim, a fake GitHub and a fake Discord.
 
 ## Custom Properties
 
