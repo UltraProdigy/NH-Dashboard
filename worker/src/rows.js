@@ -13,6 +13,10 @@ const COLUMNS = {
   pull_requests: `repo, number, title, author, created_at, updated_at, merged_at,
     closed_at, state, additions, deletions, commits, comments, thumbs_up, thumbs_down`,
   reviews: "repo, pr_number, author, state, submitted_at",
+  issues: `repo, number, title, author, created_at, updated_at, closed_at, state,
+    state_reason, labels, assignees, comments, first_response_at, first_responder,
+    response_unknown, closed_by, closer_known, closed_via_kind, closed_via_repo,
+    closed_via_number, closed_via_author`,
 };
 
 export const LOADABLE = Object.keys(COLUMNS);

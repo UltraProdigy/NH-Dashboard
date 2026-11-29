@@ -17,6 +17,7 @@
  */
 
 import { analyticsFold } from "./folds/analytics.js";
+import { issuesFold } from "./folds/issues.js";
 import { contributors } from "./panels/contributors.js";
 import {
   approvedUnmerged,
@@ -26,7 +27,6 @@ import { byLabel } from "./panels/by-label.js";
 import { labelSync } from "./panels/label-sync.js";
 import { needsRelease } from "./panels/releases.js";
 import { ciHealth, pruneWorkflowRuns } from "./panels/ci-health.js";
-import { issues } from "./panels/issues.js";
 import { drilldown } from "./panels/drilldown.js";
 import { repos } from "./panels/repos.js";
 import { facetRows } from "./search.js";
@@ -102,7 +102,7 @@ const PANELS = {
   byLabel: { fn: byLabel, reads: ["labels", "pull_requests"] },
   labelSync: { fn: labelSync, reads: ["labels", "repo_labels"] },
   ciHealth: { fn: ciHealth, reads: ["repos", "workflow_runs"] },
-  issues: { fn: issues, reads: ["issues"], hourly: true },
+  issues: { fold: issuesFold, reads: ["issues"], hourly: true },
   drilldown: { fn: drilldown, reads: ["pull_requests", "reviews", "issues"], hourly: true },
   repos: { fn: repos, reads: ["pull_requests", "reviews", "issues"], hourly: true },
   // One pass over every label on every row answers both the search pickers and

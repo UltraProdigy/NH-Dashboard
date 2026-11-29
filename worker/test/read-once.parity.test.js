@@ -12,13 +12,22 @@
 import { DatabaseSync } from "node:sqlite";
 
 import { analytics } from "../src/panels/analytics.js";
+import { issues } from "../src/panels/issues.js";
 import { analyticsFold } from "../src/folds/analytics.js";
+import * as derive from "../src/folds/derive.js";
+import { issuesFold } from "../src/folds/issues.js";
 import { loadRows } from "../src/rows.js";
 import { scopedDb } from "../src/scope.js";
 import { BOT_PATTERN, isBotSql } from "../../src/shared/contributor-rules.js";
 import { d1, dataFile, dataName, loadData } from "./fixture.js";
 
 const DAY = 86_400_000;
+
+const PANELS = [
+  { name: "analytics", sql: analytics, fold: analyticsFold, tables: ["pull_requests", "reviews"] },
+  { name: "issues", sql: issues, fold: issuesFold, tables: ["issues"] },
+];
+const TABLES = [...new Set(PANELS.flatMap((p) => p.tables))];
 
 let pass = 0;
 let fail = 0;
@@ -48,7 +57,11 @@ function checkBotRule(db) {
   const logins = db
     .prepare(
       `SELECT DISTINCT author AS a FROM pull_requests
-        UNION SELECT DISTINCT author FROM reviews`,
+        UNION SELECT DISTINCT author FROM reviews
+        UNION SELECT DISTINCT author FROM issues
+        UNION SELECT DISTINCT first_responder FROM issues
+        UNION SELECT DISTINCT closed_by FROM issues
+        UNION SELECT DISTINCT closed_via_author FROM issues`,
     )
     .all()
     .map((r) => r.a);
@@ -67,6 +80,10 @@ function checkTimestamps(db) {
     ["pull_requests", "merged_at"],
     ["pull_requests", "closed_at"],
     ["reviews", "submitted_at"],
+    ["issues", "created_at"],
+    ["issues", "updated_at"],
+    ["issues", "closed_at"],
+    ["issues", "first_response_at"],
   ];
   const bad = cols.filter(
     ([t, c]) =>
@@ -80,27 +97,44 @@ function checkTimestamps(db) {
   check("every compared timestamp is fixed-width whole seconds", bad.length === 0, bad.join(" "));
 }
 
+// One load for every panel, as recompute does, so the folds share the rows and
+// their derived maps.
 async function compare(label, handle, now) {
-  const t0 = Date.now();
-  const want = await analytics(handle, now);
-  const sqlMs = Date.now() - t0;
-
   const t1 = Date.now();
-  const rows = await loadRows(handle, ["pull_requests", "reviews"]);
-  const t2 = Date.now();
-  const got = analyticsFold(rows, now);
-  const foldMs = Date.now() - t2;
+  const rows = await loadRows(handle, TABLES);
+  const loadMs = Date.now() - t1;
+  const sizes = TABLES.map((t) => `${rows[t].length} ${t}`).join(", ");
+  console.log(`  ${label}: loaded ${sizes} in ${loadMs}ms`);
 
-  const a = JSON.stringify(want);
-  const b = JSON.stringify(got);
-  check(
-    `analytics, ${label}: fold is byte-identical to SQL (${(b.length / 1024).toFixed(0)} KB; ` +
-      `sql ${sqlMs}ms, load ${t2 - t1}ms, fold ${foldMs}ms; ` +
-      `${rows.pull_requests.length} PRs, ${rows.reviews.length} reviews)`,
-    a === b,
-    differences(want, got).join("\n          "),
-  );
-  return { want, rows };
+  const wants = {};
+  for (const panel of PANELS) {
+    const t0 = Date.now();
+    const want = await panel.sql(handle, now);
+    const sqlMs = Date.now() - t0;
+
+    const t2 = Date.now();
+    const got = panel.fold(rows, now);
+    const foldMs = Date.now() - t2;
+
+    const a = JSON.stringify(want);
+    const b = JSON.stringify(got);
+    check(
+      `${panel.name}, ${label}: fold is byte-identical to SQL ` +
+        `(${(b.length / 1024).toFixed(0)} KB; sql ${sqlMs}ms, fold ${foldMs}ms)`,
+      a === b,
+      differences(want, got).join("\n          "),
+    );
+    wants[panel.name] = want;
+  }
+  return { wants, rows };
+}
+
+function checkDerivedOnce(rows) {
+  const getters = ["prIndex", "firstPROf", "approvers", "firstReview", "issueRecords", "firstIssueOf"];
+  const reused = getters.filter((g) => derive[g](rows) === derive[g](rows));
+  check("derived maps are cached per rows object", reused.length === getters.length);
+  const other = { ...rows };
+  check("a different rows object gets its own", derive.issueRecords(other) !== derive.issueRecords(rows));
 }
 
 async function main() {
@@ -122,17 +156,19 @@ async function main() {
   const now = checked ? Date.parse(checked) : Date.now();
   const raw = d1(db);
 
-  const { want } = await compare("export clock", raw, now);
+  const { wants, rows: full } = await compare("export clock", raw, now);
+  checkDerivedOnce(full);
   await compare("400 days earlier", raw, now - 400 * DAY);
 
   // Exclude the busiest repos, so the scoped handle has something to remove.
-  const busiest = want.byWindow.all.topRepos.slice(0, 3).map((r) => r.repo);
+  const busiest = wants.analytics.byWindow.all.topRepos.slice(0, 3).map((r) => r.repo);
   const scoped = scopedDb(raw, { NH_INGEST_EXCLUDE: busiest.join(",") });
   const { rows } = await compare(`excluding ${busiest.join(", ")}`, scoped, now);
   check(
     "the scoped load really dropped them",
     !rows.pull_requests.some((p) => busiest.includes(p.repo)) &&
-      !rows.reviews.some((r) => busiest.includes(r.repo)),
+      !rows.reviews.some((r) => busiest.includes(r.repo)) &&
+      !rows.issues.some((i) => busiest.includes(i.repo)),
   );
 
   console.log(`\n${pass} passed, ${fail} failed\n`);
