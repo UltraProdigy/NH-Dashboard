@@ -1,24 +1,43 @@
 import { verifySignature } from "./signature.js";
 import { summarise } from "./event-log.js";
-import { factsOf, RELAY_NAME } from "./relay-rules.js";
+import { factsOf, forcedToDefault, RELAY_NAME } from "./relay-rules.js";
+import { adminCard } from "./admin-cards.js";
 import { DiscordRelay } from "./discord-relay.js";
 
 export { DiscordRelay };
 
 const MAX_WAIT_MS = 4000;
 
+const FEEDS = {
+  "/": { hook: "public", secret: (env) => env.GITHUB_WEBHOOK_SECRET },
+  "/admin": { hook: "admin", secret: (env) => env.GITHUB_ADMIN_WEBHOOK_SECRET || env.GITHUB_WEBHOOK_SECRET },
+};
+
 const json = (body, status = 200) => Response.json(body, { status });
 
-export function discordTarget(base) {
+function cleanUrl(base) {
   if (!base) return null;
   try {
     const url = new URL(base);
     url.pathname = url.pathname.replace(/\/+$/, "");
-    if (!url.pathname.endsWith("/github")) url.pathname += "/github";
-    return url.toString();
+    return url;
   } catch {
     return null;
   }
+}
+
+export function discordTarget(base) {
+  const url = cleanUrl(base);
+  if (!url) return null;
+  if (!url.pathname.endsWith("/github")) url.pathname += "/github";
+  return url.toString();
+}
+
+export function plainTarget(base) {
+  const url = cleanUrl(base);
+  if (!url) return null;
+  url.pathname = url.pathname.replace(/\/github$/, "");
+  return url.toString();
 }
 
 function retryAfterMs(res, body) {
@@ -27,31 +46,40 @@ function retryAfterMs(res, body) {
   return seconds === null ? null : Math.ceil(seconds * 1000);
 }
 
-export async function forward(env, { event, delivery, userAgent, raw }, { fetchImpl = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
-  const target = discordTarget(env.DISCORD_WEBHOOK_URL);
-  if (!target) return { ok: false, discord: "no url", detail: "DISCORD_WEBHOOK_URL is not set" };
-  const headers = { "content-type": "application/json", "x-github-event": event };
-  if (delivery) headers["x-github-delivery"] = delivery;
-  if (userAgent) headers["user-agent"] = userAgent;
-
+async function post(target, headers, body, { fetchImpl = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   for (let attempt = 1; ; attempt++) {
     let res;
     try {
-      res = await fetchImpl(target, { method: "POST", headers, body: raw });
+      res = await fetchImpl(target, { method: "POST", headers, body });
     } catch (err) {
       return { ok: false, discord: "error", detail: String(err) };
     }
     if (res.ok) return { ok: true, discord: res.status };
     const text = await res.text().catch(() => "");
-    let body = null;
-    try { body = JSON.parse(text); } catch {}
-    const wait = res.status === 429 ? retryAfterMs(res, body) : null;
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch {}
+    const wait = res.status === 429 ? retryAfterMs(res, parsed) : null;
     if (attempt === 1 && wait !== null && wait <= MAX_WAIT_MS) {
       await sleep(wait);
       continue;
     }
-    return { ok: false, discord: res.status, detail: body?.message ?? text.slice(0, 200) };
+    return { ok: false, discord: res.status, detail: parsed?.message ?? text.slice(0, 200) };
   }
+}
+
+export async function forward(base, { event, delivery, userAgent, raw }, opts = {}) {
+  const target = discordTarget(base);
+  if (!target) return { ok: false, discord: "no url", detail: "no Discord webhook URL is set" };
+  const headers = { "content-type": "application/json", "x-github-event": event };
+  if (delivery) headers["x-github-delivery"] = delivery;
+  if (userAgent) headers["user-agent"] = userAgent;
+  return post(target, headers, raw, opts);
+}
+
+export async function postCard(base, message, opts = {}) {
+  const target = plainTarget(base);
+  if (!target) return { ok: false, discord: "no url", detail: "no Discord webhook URL is set" };
+  return post(target, { "content-type": "application/json" }, JSON.stringify(message), opts);
 }
 
 function describe(event, payload) {
@@ -67,12 +95,14 @@ function describe(event, payload) {
 
 export async function handleRelay(request, env, ctx, opts = {}) {
   const url = new URL(request.url);
-  if (url.pathname !== "/") return json({ error: "not found" }, 404);
+  const feed = FEEDS[url.pathname.replace(/(.)\/+$/, "$1")];
+  if (!feed) return json({ error: "not found" }, 404);
   if (request.method !== "POST") return json({ error: "POST only" }, 405);
-  if (!env.GITHUB_WEBHOOK_SECRET) return json({ error: "webhook secret not configured" }, 500);
+  const secret = feed.secret(env);
+  if (!secret) return json({ error: "webhook secret not configured" }, 500);
 
   const raw = await request.text();
-  if (!(await verifySignature(env.GITHUB_WEBHOOK_SECRET, request.headers.get("x-hub-signature-256"), raw))) {
+  if (!(await verifySignature(secret, request.headers.get("x-hub-signature-256"), raw))) {
     return json({ error: "bad signature" }, 401);
   }
 
@@ -86,54 +116,65 @@ export async function handleRelay(request, env, ctx, opts = {}) {
   }
   const stub = env.RELAY?.get(env.RELAY.idFromName(RELAY_NAME));
   const hookId = request.headers.get("x-github-hook-id") ?? payload.hook_id ?? null;
+  const later = (promise, at) => {
+    const p = promise.catch((err) => console.error(JSON.stringify({ at, feed: feed.hook, delivery, error: String(err) })));
+    if (ctx?.waitUntil) ctx.waitUntil(p);
+  };
 
   if (event === "ping") {
     if (stub && Array.isArray(payload.hook?.events)) {
-      const record = stub
-        .fetch("https://relay/hook", {
-          method: "PUT",
-          body: JSON.stringify({ id: hookId, events: payload.hook.events, active: payload.hook.active, source: "ping", readAt: new Date().toISOString(), error: null }),
-        })
-        .catch((err) => console.error(JSON.stringify({ at: "ping", error: String(err) })));
-      if (ctx?.waitUntil) ctx.waitUntil(record);
+      later(stub.fetch(`https://relay/hook?hook=${feed.hook}`, {
+        method: "PUT",
+        body: JSON.stringify({ id: hookId, events: payload.hook.events, active: payload.hook.active, source: "ping", readAt: new Date().toISOString(), error: null }),
+      }), "ping");
     }
     return json({ ok: true, pong: payload.zen ?? null });
   }
 
+  // The admin feed only wants force pushes to the default branch; the rest never reach the rules or the log.
+  if (feed.hook === "admin" && event === "push" && !forcedToDefault(payload)) {
+    return json({ ok: true, sent: false, reason: "not a forced push to the default branch" });
+  }
+
   const facts = factsOf(event, payload);
-  // Fail open: if the rules can't be read, Discord gets everything, as it did before the relay.
-  let decision = { send: true, reason: "rules unavailable", logged: false };
+  const card = feed.hook === "admin" ? adminCard(event, payload, env) : null;
+  const summary = card ? { text: card.text, url: card.url } : describe(event, payload);
+  // If the rules can't be read, nothing goes to the public channel: it's the rules that keep things out of it.
+  let decision = { to: env.DISCORD_ADMIN_WEBHOOK_URL ? "admin" : null, reason: "rules unavailable", logged: false };
   if (stub) {
     try {
-      const res = await stub.fetch("https://relay/decide", {
+      const res = await stub.fetch(`https://relay/decide?hook=${feed.hook}`, {
         method: "POST",
-        body: JSON.stringify({ id: delivery, hookId, at: new Date().toISOString(), facts, ...describe(event, payload) }),
+        body: JSON.stringify({ id: delivery, hookId, at: new Date().toISOString(), facts, ...summary }),
       });
       if (res.ok) decision = await res.json();
-      else console.error(JSON.stringify({ at: "decide", delivery, status: res.status }));
+      else console.error(JSON.stringify({ at: "decide", feed: feed.hook, delivery, status: res.status }));
     } catch (err) {
-      console.error(JSON.stringify({ at: "decide", delivery, error: String(err) }));
+      console.error(JSON.stringify({ at: "decide", feed: feed.hook, delivery, error: String(err) }));
     }
   }
 
-  if (!decision.send) {
-    console.log(JSON.stringify({ event, action: facts.action, repo: facts.repo, delivery, sent: false, reason: decision.reason }));
-    return json({ ok: true, sent: false, reason: decision.reason });
+  const base = { feed: feed.hook, event, action: facts.action, repo: facts.repo, delivery };
+  if (!decision.to) {
+    console.log(JSON.stringify({ ...base, to: null, reason: decision.reason }));
+    return json({ ok: true, sent: false, to: null, reason: decision.reason });
   }
 
-  const out = await forward(env, { event, delivery, userAgent: request.headers.get("user-agent"), raw }, opts);
-  const log = out.ok ? console.log : console.error;
-  log(JSON.stringify({ event, action: facts.action, repo: facts.repo, delivery, sent: out.ok, discord: out.discord, detail: out.detail }));
+  const out = decision.to === "public"
+    ? await forward(env.DISCORD_WEBHOOK_URL, { event, delivery, userAgent: request.headers.get("user-agent"), raw }, opts)
+    : card
+      ? await postCard(env.DISCORD_ADMIN_WEBHOOK_URL, card.message, opts)
+      : await forward(env.DISCORD_ADMIN_WEBHOOK_URL, { event, delivery, userAgent: request.headers.get("user-agent"), raw }, opts);
+  (out.ok ? console.log : console.error)(JSON.stringify({ ...base, to: decision.to, sent: out.ok, discord: out.discord, detail: out.detail }));
 
   if (stub && decision.logged) {
-    const record = stub
-      .fetch("https://relay/outcome", { method: "POST", body: JSON.stringify({ id: decision.id, discord: out.discord, detail: out.detail }) })
-      .catch((err) => console.error(JSON.stringify({ at: "outcome", delivery, error: String(err) })));
-    if (ctx?.waitUntil) ctx.waitUntil(record);
+    later(stub.fetch("https://relay/outcome", { method: "POST", body: JSON.stringify({ id: decision.id, discord: out.discord, detail: out.detail }) }), "outcome");
   }
 
-  if (!out.ok) return json({ ok: false, sent: false, discord: out.discord, detail: out.detail ?? null }, 502);
-  return json({ ok: true, sent: true, discord: out.discord, reason: decision.reason ?? null });
+  // A missing admin URL is a setting, not something GitHub redelivering would fix.
+  if (!out.ok && out.discord === "no url" && decision.to === "admin") return json({ ok: true, sent: false, to: "admin", discord: out.discord, detail: out.detail });
+  if (!out.ok) return json({ ok: false, sent: false, to: decision.to, discord: out.discord, detail: out.detail ?? null }, 502);
+  return json({ ok: true, sent: true, to: decision.to, discord: out.discord, reason: decision.reason ?? null });
 }
 
 export default {

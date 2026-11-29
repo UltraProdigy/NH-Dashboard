@@ -4,6 +4,9 @@ compatibility_date = "2026-08-29"
 workers_dev = true
 preview_urls = false
 
+[vars]
+DASHBOARD_URL = "https://nh-dashboard-app.gtnh.workers.dev"
+
 [observability]
 enabled = true
 
@@ -17,7 +20,9 @@ new_sqlite_classes = ["DiscordRelay"]
 
 # Secrets, set with `wrangler secret put <NAME> -c wrangler.relay.toml`:
 #
-#   GITHUB_WEBHOOK_SECRET   the org webhook's secret
-#   DISCORD_WEBHOOK_URL     the Discord webhook URL, with or without /github
+#   GITHUB_WEBHOOK_SECRET         the public org webhook's secret
+#   DISCORD_WEBHOOK_URL           the public channel's Discord webhook URL, with or without /github
+#   DISCORD_ADMIN_WEBHOOK_URL     the admin channel's Discord webhook URL
+#   GITHUB_ADMIN_WEBHOOK_SECRET   the admin org webhook's secret (falls back to GITHUB_WEBHOOK_SECRET)
 #
 # The app Worker binds DiscordRelay from here, so this one deploys first.
