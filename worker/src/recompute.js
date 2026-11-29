@@ -18,6 +18,7 @@
 
 import { analyticsFold } from "./folds/analytics.js";
 import { contributorsFold } from "./folds/contributors.js";
+import { facetsFold } from "./folds/facets.js";
 import { issuesFold } from "./folds/issues.js";
 import { reposFold } from "./folds/repos.js";
 import {
@@ -29,7 +30,6 @@ import { labelSync } from "./panels/label-sync.js";
 import { needsRelease } from "./panels/releases.js";
 import { ciHealth, pruneWorkflowRuns } from "./panels/ci-health.js";
 import { drilldown } from "./panels/drilldown.js";
-import { facetRows } from "./search.js";
 import { scopedDb } from "./scope.js";
 import { loadRows } from "./rows.js";
 
@@ -108,7 +108,7 @@ const PANELS = {
   // One pass over every label on every row answers both the search pickers and
   // the Labels page's usage counts, so it writes both cache rows.
   facets: {
-    fn: facetRows,
+    fold: facetsFold,
     reads: ["pull_requests", "issues"],
     hourly: true,
     writes: ["facets", "labelUsage"],
