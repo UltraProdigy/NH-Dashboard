@@ -13,9 +13,11 @@ import { DatabaseSync } from "node:sqlite";
 
 import { analytics } from "../src/panels/analytics.js";
 import { issues } from "../src/panels/issues.js";
+import { repos } from "../src/panels/repos.js";
 import { analyticsFold } from "../src/folds/analytics.js";
 import * as derive from "../src/folds/derive.js";
 import { issuesFold } from "../src/folds/issues.js";
+import { reposFold } from "../src/folds/repos.js";
 import { loadRows } from "../src/rows.js";
 import { scopedDb } from "../src/scope.js";
 import { BOT_PATTERN, isBotSql } from "../../src/shared/contributor-rules.js";
@@ -26,6 +28,7 @@ const DAY = 86_400_000;
 const PANELS = [
   { name: "analytics", sql: analytics, fold: analyticsFold, tables: ["pull_requests", "reviews"] },
   { name: "issues", sql: issues, fold: issuesFold, tables: ["issues"] },
+  { name: "repos", sql: repos, fold: reposFold, tables: ["pull_requests", "reviews", "issues"] },
 ];
 const TABLES = [...new Set(PANELS.flatMap((p) => p.tables))];
 
