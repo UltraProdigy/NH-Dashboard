@@ -534,16 +534,37 @@ first one due in a run calls `loadRows` (`worker/src/rows.js`), which reads the
 tables in its `reads` with one `SELECT` each, and every fold panel in that run
 shares the result. The rows are dropped once the last fold panel has run.
 
-`analytics` is the first. It reads `pull_requests` and `reviews` once, about
-79k rows, where its SQL version read ~6.1M. The rest of the heavy panels are to
-follow, one at a time.
+Folded so far:
+
+| Panel | Reads | Rows per build | SQL version read |
+|---|---|---|---|
+| `analytics` | `pull_requests`, `reviews` | ~79k | ~6.1M |
+| `issues` | `issues` | ~28k | ~4.3M |
+
+The rest of the heavy panels are to follow, one at a time.
 
 - **Excluded repos.** `loadRows` goes through the scoped handle, so a fold never
   sees an excluded repo.
-- **Memory.** The two tables are ~16 MB as D1 returns them and ~22 MB once
-  parsed. The fold itself peaks around 24 MB more, short-lived. That is well
-  under the Worker's 128 MB, but measure again as more panels fold, since the
-  rows for every fold panel are held together.
+- **Shared derived maps.** Numbers more than one fold needs (the PR index, each
+  PR's first human review, approvers, PRs with changes requested, each author's
+  first PR and first issue, the parsed issue records with closer and fixer) come
+  from `worker/src/folds/derive.js`. Each is built the first time a fold asks
+  for it and cached on the rows object, so the second fold gets the same map
+  and a filtered view of the rows gets its own. None of them depend on the
+  clock. A fold that needs one of these must use it rather than build its own.
+- **Memory.** Measured on the export, as JSON-shaped rows (what D1 hands back),
+  not node:sqlite objects:
+
+  | | Size |
+  |---|---|
+  | On the wire, all three tables | ~32 MB (PRs 10.7, reviews 5.4, issues 15.5) |
+  | Parsed rows held for the run | ~38 MB |
+  | Derived maps held for the run | ~21 MB (issue records 9.5, review facts 7.2, PR index 3.9) |
+  | Smallest heap that loads the three tables and runs both folds | ~84 MB |
+
+  That leaves room under the Worker's 128 MB, but it is just past ~80 MB, the
+  point at which to start trimming columns or derived maps. Measure again with every panel added, since the rows
+  and derived maps for every fold panel are held together.
 - **Columns.** `COLUMNS` in `rows.js` lists what each table loads. A fold that
   needs another column adds it there.
 - **Parity.** `npm run test:parity:read-once` runs the SQL panel and the fold
@@ -553,7 +574,8 @@ follow, one at a time.
   reference until every heavy panel is folded and production agrees.
 
 Converting a panel: write `worker/src/folds/<panel>.js` from the SQL panel's
-rules, add any columns it needs to `COLUMNS`, switch its `PANELS` entry from
+rules and the maps in `derive.js` (add a map there if a second fold will need
+it), add any columns it needs to `COLUMNS`, switch its `PANELS` entry from
 `fn` to `fold`, add it to the parity test, and lower `BUDGET.fullBuild`.
 
 **The drilldown is the one panel whose tint is not decided by the panel alone.**
@@ -624,7 +646,7 @@ time takes many minutes.
 
 | Measured | On the export (2026-11-29) | Budget |
 |---|---|---|
-| A forced full build | ~7.05M (13.08M before analytics was folded) | 7.5M |
+| A forced full build | ~2.76M (7.05M before issues was folded, 13.08M before analytics) | 3M |
 | A clean cron tick | 26 | 100 |
 | The instant refresh for a `pull_request` delivery | ~4.4k | 5k |
 | `/api/search/facets` once the cache is built | 1 | 10 |

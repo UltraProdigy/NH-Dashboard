@@ -397,7 +397,8 @@ limit) and warns at build. Past that, counts are floors.
 
 Served from `worker/src/folds/analytics.js`, which computes every figure in JS
 from the `pull_requests` and `reviews` rows the recompute reads once (see
-`worker/src/rows.js`). `worker/src/panels/analytics.js` is the same panel in
+`worker/src/rows.js`), taking the first-review, approver, changes-requested and
+first-PR maps from `worker/src/folds/derive.js`. `worker/src/panels/analytics.js` is the same panel in
 SQL, kept as the reference: `worker/test/read-once.parity.test.js` requires the
 two to produce byte-identical JSON on the production export.
 `src/panels/analytics.js` is the old Node build over the PR store; where it
@@ -714,6 +715,18 @@ separate from the page's.
 
 Definitions live once in `src/panels/issueMetrics.js`, shared by the org panel,
 the repo drilldown and the person drilldown.
+
+The org panel is served from `worker/src/folds/issues.js`, which computes every
+figure in JS from the `issues` rows the recompute reads once (see
+`worker/src/rows.js`), using the parsed issue records and each reporter's first
+issue from `worker/src/folds/derive.js`. `worker/src/panels/issues.js` is the
+same panel in SQL, kept as the reference: `worker/test/read-once.parity.test.js`
+requires the two to produce byte-identical JSON on the production export.
+
+Where the SQL and the fold have to agree on a detail, the fold follows the SQL:
+"no labels" and "no assignees" on the repo table and the window figures test
+the stored text for exactly `[]`, and a series bucket whose closes all lack a
+close reason reports `unresolved` as null, not 0.
 
 ### Tracker rollup (org or repo)
 
@@ -2247,6 +2260,7 @@ Add an entry when a definition changes, not when data moves. Newest first.
 
 | Date | Metric | Change |
 |---|---|---|
+| 2026-11-29 | Issue Analytics (every figure) | Computed in JS from one read of `issues` instead of ~44 SQL queries, sharing the parsed issue records and first-issue map with later folds. No figure moves: the output is byte-identical to the SQL panel on the production export, at two clocks and with repos excluded. See **Issue metrics**. |
 | 2026-11-29 | PR Analytics (every figure) | Computed in JS from one read of `pull_requests` and `reviews` instead of ~37 SQL queries. No figure moves: the output is byte-identical to the SQL panel on the production export, at two clocks and with repos excluded. See **Pull request metrics**. |
 | 2026-11-28 | Permission levels | Moderate added between triage and write. Grants at moderate used to read as unknown (`?`) and rank below read; they now rank above triage. See **Levels**. |
 | 2026-11-28 | Last active, inactive, back, member since, team review requests | New, for the Team Management page. No existing figure moves. Last active is the newest of six stored acts and the newest webhook delivery; inactive is 365 days or more, back is under 30; member since only reaches back to when team history started. See **Team Management**. |
