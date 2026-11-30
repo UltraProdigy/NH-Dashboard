@@ -658,6 +658,77 @@ nothing on screen to check it against.
 exported so `test/freshness.test.js` can assert the unit directly. Tiers with no
 cards print nothing rather than a zero.
 
+### Access sets and panel versions
+
+The coming public dashboard (`dashboard.gtnh.workers.dev`, see the Developer
+Login Plan) shows each person only the repos they could see on GitHub. The
+webhook Worker's recompute prepares that data. Nothing serves it yet.
+
+**Access sets.** Every tick, the recompute reads the Permissions object's
+`/entities` (org, teams and repos, without the change history). For each org
+member it uses `personAccess` from `web/js/permissions-calc.js`, the Permissions
+page's own calculation, with archived repos included. The repos that aren't
+public are that member's set. Members with the same set share it. A set's key
+is the first 12 hex digits of the SHA-256 of its sorted names; the empty set is
+`public`.
+
+- `access_sets (key, repos)` holds each set, `repos` a JSON list.
+  `member_access (login, set_key)` holds each member's key. Logins match
+  without case.
+- Outside collaborators aren't members, so they aren't listed and get the public
+  tier.
+- A hash of the whole answer is kept in `meta.access_hash`. An unchanged
+  snapshot reads neither table. A changed one rewrites only the rows that moved.
+  Sets are written before the members that point at them, and gone sets
+  removed last.
+- If the binding is missing, the read fails, or the snapshot is incomplete
+  (`completeSnapshot`), the tables are left as they are, no version is built,
+  and the recompute's result says why under `access.skipped`. There is no
+  "show everything" fallback.
+- Migration `015-access-sets.sql` creates the tables. Until it runs, the
+  recompute reports `failed.access` and builds no versions; the full panels are
+  unaffected.
+
+**Versions.** When the hourly fold panels are due, each also gets:
+
+- `<row>@public`: only public repos;
+- `<row>@<key>` for each set: public repos plus that set's private ones.
+
+`labelUsage` is admin-only, so it gets none. A version is the same fold over the
+same loaded rows, filtered by repo (`worker/src/versions.js`), so it costs no D1
+reads. The filtered tables are new arrays over the same row objects.
+
+- **One at a time.** Once the full panels are written, their derived maps are
+  dropped (`forget` in `derive.js`). Then each version is filtered, folded,
+  written and dropped before the next. Memory doesn't grow with the number of
+  sets.
+- **Sets that fold to the same answer share one fold.** Only the repos that
+  have rows matter, so sets that differ only in repos with no PRs, reviews or
+  issues are folded once and written under each key. A set that can see every
+  repo with rows writes the full panels' JSON without folding.
+- **Pruning.** When the stored sets change, `<row>@<key>` rows for keys no
+  longer in `access_sets` are deleted. A set that's new since the last hourly
+  build has no rows until the next one; the main Worker will serve `@public`
+  until then.
+- **Repos missing from the snapshot are hidden.** A version keeps only the
+  repos the snapshot says are public, plus the set's own. A repo that has rows
+  but isn't in the snapshot (deleted, or renamed since) appears in no version.
+  None do on the 2026-11-29 export.
+- **Cost.** On the export, in Node: about 0.85 s of folding per distinct
+  version, as much as the full panels take. Smallest heap that survives a full
+  build plus three or eight folded versions: 78 MB (76 MB with none).
+  D1: about one read and one write per version row per hourly build; ~15 more
+  rows read on the forced full build.
+- **Tests.** `npm run test:access-sets`. The first half carries its own
+  snapshot and runs in the deploy workflow. The second runs the recompute on the
+  export with a snapshot made from its `repos` table. It checks that:
+  - the full rows stay byte-identical;
+  - no private repo name appears in any `@public` row;
+  - each set's rows name exactly its own private repos;
+  - a set's rows equal the folds over its filtered rows;
+  - a failed or incomplete snapshot keeps the tables and the old versions;
+  - a set that goes away takes its rows with it.
+
 ### When a card last refreshed
 
 The blue and purple counts in the topbar carry how long ago their cards were
@@ -697,8 +768,8 @@ time takes many minutes.
 
 | Measured | On the export (2026-11-29) | Budget |
 |---|---|---|
-| A forced full build | ~277k (2.76M before repos, contributors, facets and the drilldown index were folded, 13.08M before analytics) | 300k |
-| A clean cron tick | 26 | 100 |
+| A forced full build, with versions for five access sets | ~277k (2.76M before repos, contributors, facets and the drilldown index were folded, 13.08M before analytics) | 300k |
+| A clean cron tick | 40 (the panel stamps are read by name, so version rows don't add to it) | 100 |
 | The instant refresh for a `pull_request` delivery | ~4.4k | 5k |
 | `/api/search/facets` once the cache is built | 1 | 10 |
 | A `labelSync` rebuild | ~9.1k (all of `repo_labels`) | 10k |

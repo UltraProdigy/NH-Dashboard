@@ -1995,6 +1995,39 @@ Checked against GitHub on 2026-11-02: on 14 repos, public and private and with
 and without direct grants, the overall level GitHub reports for every
 collaborator (`affiliation: ALL`) matched this calculation for all 2,239 pairs.
 
+### Access sets
+
+Which private repos each org member's view of the public dashboard includes.
+Source: `worker/src/access-sets.js`, run by the recompute every tick.
+
+- **Who:** org members only (`org.members`). Outside collaborators aren't
+  listed, so they get the public tier whatever they can see.
+- **Which repos:** every repo where **Effective access** above gives them any
+  level and the repo's visibility isn't `public`. That covers private and
+  internal repos, archived ones included, since their rows are still in the
+  panels.
+- **Grouping:** members with the same list share a set. Its key is the first
+  12 hex digits of the SHA-256 of the sorted JSON list of names. The empty set
+  is `public`.
+- **Empty case:** with no whole snapshot, the stored sets aren't changed.
+
+### Panel versions
+
+`<row>@public` and `<row>@<key>` are the hourly fold panels over a subset of
+the rows. Source: `worker/src/versions.js` and `buildVersions` in
+`worker/src/recompute.js`.
+
+- **Rows kept:** PRs, reviews and issues whose repo is public in the snapshot,
+  plus, for `@<key>`, the set's own repos. Every figure is computed as if the
+  other repos didn't exist. A person whose first PR was in a hidden repo
+  counts as new on their first visible one. A public issue closed by a PR in a
+  hidden repo still credits that PR's author as fixer, but the repo isn't named.
+- **Excluded:** repos with rows that the snapshot doesn't list (none on the
+  2026-11-29 export), as well as the hidden private ones.
+- **Shared answers:** sets whose visible repos with rows are the same get the
+  same JSON. A set that sees every repo with rows gets the full panels' JSON.
+- **Not versioned:** `labelUsage` (admin-only), and the non-fold panels.
+
 ### Boxes
 
 | Box | Rows |
@@ -2291,6 +2324,7 @@ Add an entry when a definition changes, not when data moves. Newest first.
 
 | Date | Metric | Change |
 |---|---|---|
+| 2026-11-29 | Access sets, panel versions | New, for the public dashboard; nothing serves them yet. No existing figure moves: the full panels are byte-identical with versions on. Each org member's set is the private repos **Effective access** gives them. A version is a fold panel over the public repos plus a set's own. See **Access sets** and **Panel versions**. |
 | 2026-11-29 | Repo Activity, Contributor Activity, search pickers, label usage, drilldown picker index | Computed in JS from the same single read of `pull_requests`, `reviews` and `issues` the PR and Issue Analytics folds use, instead of their own ~40 SQL queries. No figure moves: each is byte-identical to its SQL panel on the production export, at two clocks and with repos excluded. See **Repo activity metrics**, **Contributor metrics**, **Drilldown metrics** and **Label metrics**. |
 | 2026-11-29 | Issue Analytics (every figure) | Computed in JS from one read of `issues` instead of ~44 SQL queries, sharing the parsed issue records and first-issue map with later folds. No figure moves: the output is byte-identical to the SQL panel on the production export, at two clocks and with repos excluded. See **Issue metrics**. |
 | 2026-11-29 | PR Analytics (every figure) | Computed in JS from one read of `pull_requests` and `reviews` instead of ~37 SQL queries. No figure moves: the output is byte-identical to the SQL panel on the production export, at two clocks and with repos excluded. See **Pull request metrics**. |
