@@ -30,6 +30,7 @@ import { byLabel } from "./panels/by-label.js";
 import { labelSync } from "./panels/label-sync.js";
 import { needsRelease } from "./panels/releases.js";
 import { ciHealth, pruneWorkflowRuns } from "./panels/ci-health.js";
+import { accessSets, pruneVersions, readSnapshot, storeAccess } from "./access-sets.js";
 import { scopedDb } from "./scope.js";
 import { loadRows } from "./rows.js";
 
@@ -379,12 +380,14 @@ export async function recompute(env, { force = false } = {}) {
   const at = new Date(now).toISOString();
 
   const { results: stamps } = await env.DB.prepare(
-    "SELECT key, value FROM meta WHERE key LIKE 'wrote:%' OR key = 'checked_at'",
+    "SELECT key, value FROM meta WHERE key LIKE 'wrote:%' OR key IN ('checked_at', 'access_hash')",
   ).all();
   const wrote = {};
   let checkedAt = null;
+  let accessHash = null;
   for (const { key, value } of stamps) {
     if (key === "checked_at") checkedAt = value;
+    else if (key === "access_hash") accessHash = value;
     else wrote[key.slice("wrote:".length)] = value;
   }
 
@@ -408,6 +411,27 @@ export async function recompute(env, { force = false } = {}) {
   const built = {};
   const failed = {};
   let changed = force || subjectsMoved;
+
+  // Who can see which private repos. Without a whole snapshot the stored sets
+  // stay as they are and no version is built: never "everyone sees everything".
+  let access = null;
+  let accessResult;
+  const read = await readSnapshot(env);
+  if (read.problem) accessResult = { skipped: read.problem };
+  else {
+    try {
+      access = await accessSets(read.snap);
+      const stored = await storeAccess(env.DB, access, accessHash);
+      accessResult = { sets: access.sets.size, members: access.members.size, changed: stored.changed };
+      if (stored.changed) {
+        accessResult.writes = stored.writes;
+        accessResult.pruned = await pruneVersions(env.DB);
+      }
+    } catch (err) {
+      access = null;
+      failed.access = String(err);
+    }
+  }
 
   // Panels never see the raw handle. Excluded repos stay in D1 and are filtered
   // out of everything served, and doing it here rather than in each panel means
@@ -474,7 +498,7 @@ export async function recompute(env, { force = false } = {}) {
     .bind(at, JSON.stringify(behind))
     .run();
 
-  if (!due.length && !changed) return { skipped: "clean", held, at };
+  if (!due.length && !changed) return { skipped: "clean", held, access: accessResult, at };
 
   // Skipped when nothing moved, because a bump discards every cached drilldown
   // subject and makes every open tab refetch all ten panels.
@@ -496,6 +520,7 @@ export async function recompute(env, { force = false } = {}) {
     failed,
     pruned,
     load,
+    access: accessResult,
     at,
   };
 }
