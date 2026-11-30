@@ -562,6 +562,9 @@ export class Permissions {
     if (url.pathname === "/snapshot" && request.method === "GET") {
       return Response.json(this.read());
     }
+    if (url.pathname === "/entities" && request.method === "GET") {
+      return Response.json(this.snapshot());
+    }
     if (url.pathname === "/teams" && request.method === "GET") {
       return Response.json(this.teamHistory());
     }

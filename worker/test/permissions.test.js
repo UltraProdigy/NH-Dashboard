@@ -231,6 +231,9 @@ console.log("\nthe Durable Object\n");
   const read = await (await obj.fetch(new Request("https://permissions/snapshot"))).json();
   check("GET /snapshot gives the stored snapshot back with when it was read",
     read.readAt === "2026-11-02T20:10:00.000Z" && read.org.base === "none" && read.repos[2].archived === true && Object.keys(read.teams).length === 0, JSON.stringify(read).slice(0, 200));
+  const entities = await (await obj.fetch(new Request("https://permissions/entities"))).json();
+  check("GET /entities gives just the org, teams and repos",
+    Object.keys(entities).sort().join() === "org,repos,teams" && entities.repos[2].archived === true, Object.keys(entities).join());
   check("anything else is a 404", (await obj.fetch(new Request("https://permissions/nope"))).status === 404);
 }
 
