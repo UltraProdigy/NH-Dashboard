@@ -509,3 +509,17 @@ CREATE TABLE IF NOT EXISTS panel_cache (
   computed_at       TEXT NOT NULL,
   ms                INTEGER
 );
+
+-- Each distinct set of private repos org members can see, keyed by a short hash
+-- of its sorted names (`public` for none), and which set each member has.
+-- Written by the recompute from the Permissions snapshot, only when it changes.
+-- The `<panel>@<key>` rows in `panel_cache` are the panels filtered to a set.
+CREATE TABLE IF NOT EXISTS access_sets (
+  key               TEXT PRIMARY KEY,
+  repos             TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS member_access (
+  login             TEXT PRIMARY KEY COLLATE NOCASE,
+  set_key           TEXT NOT NULL
+);
