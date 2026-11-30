@@ -427,9 +427,13 @@ export async function recompute(env, { force = false } = {}) {
     else wrote[key.slice("wrote:".length)] = value;
   }
 
+  // By name, so the version rows aren't read every tick.
+  const names = Object.keys(PANELS).flatMap(rowsOf);
   const { results: cached } = await env.DB.prepare(
-    "SELECT name, computed_at FROM panel_cache",
-  ).all();
+    `SELECT name, computed_at FROM panel_cache WHERE name IN (${names.map(() => "?").join(", ")})`,
+  )
+    .bind(...names)
+    .all();
   const computedAt = Object.fromEntries(cached.map((r) => [r.name, r.computed_at]));
 
   const states = Object.fromEntries(
