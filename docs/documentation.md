@@ -607,6 +607,13 @@ nothing but two more pull request columns and the shared maps.
   trimmed they held ~22 MB, and two folds needed ~83 MB. ~80 MB is the point at
   which to look again; the next lever is the issue `title` column, which only
   triage and *Most discussed* use.
+- **Timing.** The Workers clock doesn't move during pure CPU work; it catches
+  up on the next I/O. Measured the obvious way, every fold reported `ms: 0` in
+  production. So a fold's `ms` is read after the cache read that follows it,
+  which adds one D1 round trip (a few ms) to the fold's own time. The load is
+  timed on its own and returned as `load: { ms, rows }` in the recompute's
+  result. `test:recompute` runs one build on a clock that only moves on I/O to
+  keep this honest.
 - **Columns.** `COLUMNS` in `rows.js` lists what each table loads. A fold that
   needs another column adds it there.
 - **Parity.** `npm run test:parity:read-once` runs the SQL panel and the fold

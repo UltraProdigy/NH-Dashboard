@@ -316,6 +316,37 @@ async function main() {
         ["byLabel", "ciHealth", "labelSync"].every((name) => refreshTier(name) === "cron"));
   check("an unknown panel is build", refreshTier("nosuch") === "build");
 
+  console.log("\nfold times show on a clock that only moves on I/O, as the Workers one does");
+  const realNow = Date.now;
+  let frozen = realNow();
+  const ticking = {
+    prepare(sql) {
+      const stmt = d1(db).prepare(sql);
+      const tick = (f) => async (...a) => {
+        const r = await f(...a);
+        frozen = realNow();
+        return r;
+      };
+      const api = {
+        bind: (...p) => (stmt.bind(...p), api),
+        all: tick(stmt.all),
+        first: tick(stmt.first),
+        run: tick(stmt.run),
+      };
+      return api;
+    },
+  };
+  Date.now = () => frozen;
+  let timed;
+  try {
+    timed = await recompute({ DB: ticking }, { force: true });
+  } finally {
+    Date.now = realNow;
+  }
+  const folded = HEAVY.filter((name) => !(timed.built[name]?.ms > 0));
+  check("every folded panel reports a time above zero", folded.length === 0, folded.join());
+  check("and the load reports its own", timed.load?.ms > 0 && timed.load.rows > 0, JSON.stringify(timed.load));
+
   db.close();
 
   console.log(`\n${pass} passed, ${fail} failed\n`);

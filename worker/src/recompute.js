@@ -352,6 +352,28 @@ function sameAnswer(prevJson, data, json) {
   );
 }
 
+// The Workers clock stands still during pure CPU work and catches up on the
+// next I/O, so a fold's time is read after the cache read that follows it.
+const elapsed = (started) => {
+  let ms;
+  return () => (ms ??= Date.now() - started);
+};
+
+async function cache(DB, name, data, json, at, ms) {
+  const prev = await DB.prepare("SELECT json FROM panel_cache WHERE name = ?").bind(name).first();
+  await DB.prepare(
+    `INSERT INTO panel_cache (name, json, computed_at, ms)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(name) DO UPDATE SET
+       json = excluded.json,
+       computed_at = excluded.computed_at,
+       ms = excluded.ms`,
+  )
+    .bind(name, json, at, ms())
+    .run();
+  return !sameAnswer(prev?.json, data, json);
+}
+
 export async function recompute(env, { force = false } = {}) {
   const now = Date.now();
   const at = new Date(now).toISOString();
@@ -394,40 +416,32 @@ export async function recompute(env, { force = false } = {}) {
 
   // Loaded on the first fold panel that is due, then shared by the rest.
   let rows = null;
+  let load = null;
   const folding = due.filter((name) => PANELS[name].fold);
-  const rowsFor = () =>
-    (rows ??= loadRows(db, [...new Set(folding.flatMap((name) => PANELS[name].reads))]));
+  const rowsFor = async () => {
+    if (!rows) {
+      const started = Date.now();
+      rows = loadRows(db, [...new Set(folding.flatMap((name) => PANELS[name].reads))]);
+      const loaded = await rows;
+      load = { ms: Date.now() - started, rows: Object.values(loaded).reduce((n, t) => n + t.length, 0) };
+    }
+    return rows;
+  };
 
   for (const name of due) {
-    const started = Date.now();
     try {
       const panel = PANELS[name];
-      const result = panel.fold ? panel.fold(await rowsFor(), now) : await panel.fn(db, now);
-      const ms = Date.now() - started;
+      const input = panel.fold ? await rowsFor() : null;
+      const started = Date.now();
+      const result = panel.fold ? panel.fold(input, now) : await panel.fn(db, now);
+      const ms = elapsed(started);
+      if (!panel.fold) ms();
 
       for (const row of rowsOf(name)) {
-        const data = PANELS[name].writes ? result[row] : result;
+        const data = panel.writes ? result[row] : result;
         const json = JSON.stringify(data);
-
-        const prev = await env.DB.prepare(
-          "SELECT json FROM panel_cache WHERE name = ?",
-        )
-          .bind(row)
-          .first();
-        if (!sameAnswer(prev?.json, data, json)) changed = true;
-
-        await env.DB.prepare(
-          `INSERT INTO panel_cache (name, json, computed_at, ms)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT(name) DO UPDATE SET
-             json = excluded.json,
-             computed_at = excluded.computed_at,
-             ms = excluded.ms`,
-        )
-          .bind(row, json, at, ms)
-          .run();
-
-        built[row] = { bytes: json.length, ms };
+        if (await cache(env.DB, row, data, json, at, ms)) changed = true;
+        built[row] = { bytes: json.length, ms: ms() };
       }
     } catch (err) {
       // The previous cached copy stays served and keeps its old `computed_at`,
@@ -481,6 +495,7 @@ export async function recompute(env, { force = false } = {}) {
     held,
     failed,
     pruned,
+    load,
     at,
   };
 }
