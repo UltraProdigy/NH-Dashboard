@@ -17,7 +17,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 
 import { recompute, refreshInstant } from "../src/recompute.js";
-import { dataFile, dataName, loadData } from "./fixture.js";
+import { dataFile, dataName, exportSnapshot, loadData, permissionsStub } from "./fixture.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKER = path.join(HERE, "..");
@@ -105,6 +105,7 @@ async function main() {
   const file = readdirSync(store).find((f) => f.endsWith(".sqlite") && f !== "metadata.sqlite");
   const raw = new DatabaseSync(path.join(store, file));
   loadData(raw, { fresh: true });
+  const { snap } = exportSnapshot(raw);
   raw.close();
 
   const proxy = await getPlatformProxy(options);
@@ -112,13 +113,13 @@ async function main() {
   try {
     const d1 = proxy.env.DB;
     const db = counting(d1);
-    const env = { DB: db };
+    const env = { DB: db, PERMISSIONS: permissionsStub(snap) };
 
     console.log(`\nrows read on ${dataName()}\n`);
 
-    await recompute(env, { force: true });
+    const built = await recompute(env, { force: true });
     const full = db.take();
-    check("a full build", full.rows, BUDGET.fullBuild);
+    check(`a full build, with ${built.versions?.written ?? 0} version rows`, full.rows, BUDGET.fullBuild);
     showTop(full.top);
 
     const clean = await recompute(env);

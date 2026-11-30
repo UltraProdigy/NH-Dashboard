@@ -11,6 +11,9 @@ import { closerOf, fixerOf } from "../../../src/panels/issueMetrics.js";
 
 const cache = new WeakMap();
 
+/** Drops what was derived from these rows, for when the rows outlive their folds. */
+export const forget = (rows) => cache.delete(rows);
+
 function memo(rows, name, build) {
   let entry = cache.get(rows);
   if (!entry) cache.set(rows, (entry = {}));

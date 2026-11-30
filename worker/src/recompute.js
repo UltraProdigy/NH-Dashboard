@@ -33,6 +33,9 @@ import { ciHealth, pruneWorkflowRuns } from "./panels/ci-health.js";
 import { accessSets, pruneVersions, readSnapshot, storeAccess } from "./access-sets.js";
 import { scopedDb } from "./scope.js";
 import { loadRows } from "./rows.js";
+import { forget } from "./folds/derive.js";
+import { filterRows, versionGroups } from "./versions.js";
+import { ADMIN_PANELS } from "../../web/js/roles.js";
 
 /**
  * Panels served from `panel_cache`, by name.
@@ -343,9 +346,9 @@ export async function refreshInstant(env, event = null, delivery = null) {
 // on every rebuild.
 function sameAnswer(prevJson, data, json) {
   if (prevJson === json) return true;
-  if (!prevJson || !data || typeof data !== "object" || !("generatedAt" in data)) {
-    return false;
-  }
+  if (!prevJson) return false;
+  data ??= JSON.parse(json);
+  if (!data || typeof data !== "object" || !("generatedAt" in data)) return false;
   const prev = JSON.parse(prevJson);
   return (
     JSON.stringify({ ...prev, generatedAt: null }) ===
@@ -373,6 +376,39 @@ async function cache(DB, name, data, json, at, ms) {
     .bind(name, json, at, ms())
     .run();
   return !sameAnswer(prev?.json, data, json);
+}
+
+/**
+ * Every version of the fold panels due this run, one group at a time: fold the
+ * group's rows, write its cache rows, drop it, then the next. Admin-only rows
+ * get no versions, since only the admin Worker serves them.
+ */
+async function buildVersions(DB, rows, access, names, full, now, at) {
+  forget(rows);
+  const groups = [];
+  let written = 0;
+  let changed = false;
+  for (const { keys, visible } of versionGroups(rows, access)) {
+    const started = Date.now();
+    const view = visible && filterRows(rows, visible);
+    for (const name of names) {
+      const panel = PANELS[name];
+      const ms = elapsed(Date.now());
+      const result = view && panel.fold(view, now);
+      for (const row of rowsOf(name)) {
+        if (ADMIN_PANELS.includes(row)) continue;
+        const data = view ? (panel.writes ? result[row] : result) : undefined;
+        const json = view ? JSON.stringify(data) : full[row];
+        for (const key of keys) {
+          if (await cache(DB, `${row}@${key}`, data, json, at, ms)) changed = true;
+          written++;
+        }
+      }
+    }
+    if (view) forget(view);
+    groups.push({ keys, ...(visible ? { repos: visible.size } : { full: true }), ms: Date.now() - started });
+  }
+  return { groups, written, changed };
 }
 
 export async function recompute(env, { force = false } = {}) {
@@ -452,6 +488,10 @@ export async function recompute(env, { force = false } = {}) {
     return rows;
   };
 
+  // The full panels' JSON, which a version that can see every repo reuses.
+  const full = {};
+  let versions;
+
   for (const name of due) {
     try {
       const panel = PANELS[name];
@@ -466,13 +506,26 @@ export async function recompute(env, { force = false } = {}) {
         const json = JSON.stringify(data);
         if (await cache(env.DB, row, data, json, at, ms)) changed = true;
         built[row] = { bytes: json.length, ms: ms() };
+        if (panel.fold) full[row] = json;
       }
     } catch (err) {
       // The previous cached copy stays served and keeps its old `computed_at`,
       // so the next tick sees it as due and tries again.
       failed[name] = String(err);
     }
-    if (name === folding.at(-1)) rows = null;
+    if (name === folding.at(-1)) {
+      const names = folding.filter((n) => !(n in failed));
+      if (!access) versions = { skipped: accessResult?.skipped ?? "no access sets" };
+      else if (names.length) {
+        try {
+          versions = await buildVersions(env.DB, await rows, access, names, full, now, at);
+          if (versions.changed) changed = true;
+        } catch (err) {
+          failed.versions = String(err);
+        }
+      }
+      rows = null;
+    }
   }
 
   // After the rebuild rather than before it, so a run that would have been
@@ -521,6 +574,7 @@ export async function recompute(env, { force = false } = {}) {
     pruned,
     load,
     access: accessResult,
+    versions,
     at,
   };
 }
