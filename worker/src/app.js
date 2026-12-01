@@ -40,8 +40,9 @@ import { jobsStub, normaliseBatch, PermissionJobs } from "./permission-jobs.js";
 import { orgManagerReady } from "./org-manager.js";
 import { applyProperties, propertiesState } from "./properties.js";
 import { changeExclusion, teamsState } from "./team-management.js";
+import { DevRequests } from "./dev-requests/worker/dev-requests-object.mjs";
 
-export { PermissionJobs, UpdatePrJobs };
+export { DevRequests, PermissionJobs, UpdatePrJobs };
 
 const LOCAL = new Set(["localhost", "127.0.0.1"]);
 

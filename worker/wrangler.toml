@@ -20,6 +20,12 @@ class_name = "EventLog"
 name = "PERMISSIONS"
 class_name = "Permissions"
 
+# Dev Requests' queue, which runs in the app Worker.
+[[durable_objects.bindings]]
+name = "DEV_REQUESTS"
+class_name = "DevRequests"
+script_name = "nh-dashboard-app"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["EventLog"]

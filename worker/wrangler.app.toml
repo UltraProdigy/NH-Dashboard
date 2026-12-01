@@ -47,6 +47,12 @@ class_name = "UpdatePrJobs"
 tag = "v2"
 new_sqlite_classes = ["UpdatePrJobs"]
 
+# The Dev Requests queue. It lives here so Org-Manager's key stays in this Worker;
+# the webhook Worker binds it as DEV_REQUESTS.
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["DevRequests"]
+
 # Lives in nh-discord-relay, so that one has to deploy first too.
 [[durable_objects.bindings]]
 name = "DISCORD_RELAY"

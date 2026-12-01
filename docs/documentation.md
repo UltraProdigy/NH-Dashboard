@@ -127,6 +127,22 @@ branches; the dashboard only ever creates releases. Members and Administration
 write are the most powerful of the lot: whoever holds the key can change who has
 access to anything in the org, which is why it's only ever a Cloudflare secret.
 
+### Dev Requests
+
+The webhook Worker passes every issue delivery to the Dev Requests queue, which
+acts on review, hiatus and cape requests in `GTNewHorizons/Dev-Requests` as
+Org-Manager. The queue is the `DevRequests` Durable Object in
+`nh-dashboard-app`, so Org-Manager's key stays there; the webhook Worker binds it
+as `DEV_REQUESTS`. If the queue refuses a delivery, the webhook answers 503 and
+the cron redelivers it. Cape requests become a Cape Request issue on
+`CustomGTCapeHook-Cape-List`, whose own workflow opens the PR.
+
+The code is NH-Org-Manager's, copied as-is into `worker/src/dev-requests/` (its
+`worker/` modules and `scripts/lib/github-pagination.mjs`). To change it, change
+NH-Org-Manager and copy it again. Org-Manager needs **Issues: Read and write** on
+Dev-Requests and the cape list repo, plus the **Members: Read and write** the
+Permissions page already uses. `npm run test:dev-requests` covers the hand-off.
+
 ### Exclusions that apply everywhere
 
 `NH_INGEST_EXCLUDE` is a comma-separated list of repos that never enter the
@@ -237,7 +253,7 @@ belongs to both: the webhook Worker's cron uses it to redeliver failed
 deliveries and verify the Dream Panel, and the app Worker uses it for the
 Verify button. It must be the PKCS#8 file (`nh-dashbot-pk8.pem`), pasted whole.
 `GH_APP_ID` is public and lives in both `wrangler` files. `ORG_MANAGER_PRIVATE_KEY` belongs to
-`nh-dashboard-app` only, for the Release new daily button. If `NH_INGEST_EXCLUDE` is set on `nh-dashboard`, set it on
+`nh-dashboard-app` only, for the Release new daily button and the Dev Requests queue. If `NH_INGEST_EXCLUDE` is set on `nh-dashboard`, set it on
 `nh-dashboard-app` too, or search and the drilldowns will show excluded repos
 that the cached panels hide. Set secrets with `wrangler secret put NAME` (add
 `-c wrangler.app.toml` for the app) or in the Cloudflare dashboard; they

@@ -26,6 +26,7 @@ import { verifyDreamPanel } from "./verify.js";
 import { checkRepoSettings, EventLog, logDelivery } from "./event-log.js";
 import { checkPermissions, PERMISSION_EVENTS, Permissions, recordPermissionDelivery } from "./permissions.js";
 import { verifySignature } from "./signature.js";
+import { enqueueDevRequest } from "./dev-requests/worker/gtnh-dev-requests.mjs";
 import { PROPERTY_EVENTS, propertyAttribution } from "./property-history.js";
 
 export { EventLog, Permissions };
@@ -151,6 +152,14 @@ async function handleWebhook(request, env, ctx) {
         ),
       ),
     );
+  }
+
+  // A 503 marks the delivery failed, so the cron's redelivery retries the queue.
+  try {
+    await withRetry(() => enqueueDevRequest(event, payload, env));
+  } catch (err) {
+    console.error(JSON.stringify({ at: "devRequests", delivery, error: String(err) }));
+    return json({ ok: false, event, error: "Dev Requests queue unavailable" }, 503);
   }
 
   return json({ ok: true, event, action, repo, result });
