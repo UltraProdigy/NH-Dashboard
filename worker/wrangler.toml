@@ -26,6 +26,12 @@ name = "DEV_REQUESTS"
 class_name = "DevRequests"
 script_name = "nh-dashboard-app"
 
+# Org-Manager's team review requests, which also run in the app Worker.
+[[durable_objects.bindings]]
+name = "REVIEW_REQUESTS"
+class_name = "ReviewRequests"
+script_name = "nh-dashboard-app"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["EventLog"]

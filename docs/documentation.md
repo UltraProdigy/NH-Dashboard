@@ -138,10 +138,20 @@ the cron redelivers it. Cape requests become a Cape Request issue on
 `CustomGTCapeHook-Cape-List`, whose own workflow opens the PR.
 
 The code is NH-Org-Manager's, copied as-is into `worker/src/dev-requests/` (its
-`worker/` modules and `scripts/lib/github-pagination.mjs`). To change it, change
+`worker/` and `scripts/lib/` modules). To change it, change
 NH-Org-Manager and copy it again. Org-Manager needs **Issues: Read and write** on
 Dev-Requests and the cape list repo, plus the **Members: Read and write** the
 Permissions page already uses. `npm run test:dev-requests` covers the hand-off.
+
+### Review requests
+
+The webhook Worker passes every `pull_request` that opens ready, or is marked
+ready for review, to the `ReviewRequests` Durable Object in `nh-dashboard-app`
+(bound as `REVIEW_REQUESTS`). It reads `config/reviews.jsonc` from NH-Org-Manager
+and requests the teams listed for that repo as Org-Manager. A failure answers 503
+and the cron redelivers it. The code comes from NH-Org-Manager the same way as Dev
+Requests, which documents the config. Org-Manager needs **Pull requests: Read and
+write**. `npm run test:review-requests` covers the hand-off.
 
 ### Exclusions that apply everywhere
 

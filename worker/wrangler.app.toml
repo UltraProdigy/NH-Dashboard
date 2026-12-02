@@ -53,6 +53,11 @@ new_sqlite_classes = ["UpdatePrJobs"]
 tag = "v3"
 new_sqlite_classes = ["DevRequests"]
 
+# Team review requests on new pull requests, also bound by the webhook Worker.
+[[migrations]]
+tag = "v4"
+new_sqlite_classes = ["ReviewRequests"]
+
 # Lives in nh-discord-relay, so that one has to deploy first too.
 [[durable_objects.bindings]]
 name = "DISCORD_RELAY"

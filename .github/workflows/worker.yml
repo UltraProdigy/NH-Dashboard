@@ -69,6 +69,7 @@ jobs:
           npm run test:properties
           npm run test:relay
           npm run test:dev-requests
+          npm run test:review-requests
           npm run test:label-plan
           npm run test:label-sync
           npm run test:app

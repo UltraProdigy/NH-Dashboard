@@ -41,8 +41,9 @@ import { orgManagerReady } from "./org-manager.js";
 import { applyProperties, propertiesState } from "./properties.js";
 import { changeExclusion, teamsState } from "./team-management.js";
 import { DevRequests } from "./dev-requests/worker/dev-requests-object.mjs";
+import { ReviewRequests } from "./dev-requests/worker/gtnh-review-requests.mjs";
 
-export { DevRequests, PermissionJobs, UpdatePrJobs };
+export { DevRequests, PermissionJobs, ReviewRequests, UpdatePrJobs };
 
 const LOCAL = new Set(["localhost", "127.0.0.1"]);
 
