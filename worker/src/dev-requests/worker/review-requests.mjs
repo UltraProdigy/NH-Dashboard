@@ -47,6 +47,6 @@ export async function handleReviewRequest(env, payload) {
   if (!config) {
     return [];
   }
-  const request = createWorkerGithubRequest(env, payload.repository.full_name, { pull_requests: "write" });
+  const request = createWorkerGithubRequest(env, payload.repository.full_name, { pull_requests: "write", members: "read" });
   return requestReviews({ payload, config, request });
 }
