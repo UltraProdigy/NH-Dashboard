@@ -67,8 +67,8 @@ import { panelsFor } from "./roles.js";
  */
 let LIVE_PANELS = panelsFor("admin");
 
-export function setRole(role) {
-  LIVE_PANELS = panelsFor(role);
+export function setRole(role, opts) {
+  LIVE_PANELS = panelsFor(role, opts);
 }
 
 /**

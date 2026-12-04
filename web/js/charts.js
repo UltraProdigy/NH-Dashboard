@@ -245,8 +245,9 @@ function hbars(rows, { label, value, color = "var(--accent)", href = null, inter
   // with a window that omitted something.
   const total = share ? rows.reduce((n, r) => n + value(r), 0) : 0;
   // `internal` links stay in the app (a #hash route), so they must not open in
-  // a new tab the way the github.com links do.
-  const attrs = internal ? " data-drilllink" : ` target="_blank" rel="noopener"`;
+  // a new tab the way the github.com links do. A tier without drilldowns gets
+  // github.com links from contribHref/repoHref instead.
+  const attrs = (link) => internal && !/^https:/.test(link) ? " data-drilllink" : ` target="_blank" rel="noopener"`;
   return `<div class="hbars">${rows.map((r, i) => {
     const text = esc(label(r));
     const v = value(r);
@@ -255,7 +256,7 @@ function hbars(rows, { label, value, color = "var(--accent)", href = null, inter
       ${/* Inside .lab rather than as a fifth grid track, so the name keeps the
             ellipsis it needs when a long login meets a narrow duo box. */""}
       <span class="lab" title="${text}">${icon ? icon(r) : ""}${
-        href ? `<a href="${href(r)}"${attrs}>${text}</a>` : text}</span>
+        href ? `<a href="${href(r)}"${attrs(href(r))}>${text}</a>` : text}</span>
       <span class="track"><span class="fill" style="width:${(v / max) * 100}%;background:${color}"></span></span>
       <span class="val">${fmtV(v)}${
         note ? `<span class="sh">${note(r)}</span>` : ""}${

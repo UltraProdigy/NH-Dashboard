@@ -246,8 +246,30 @@ const pageBySlug = (seg) =>
   PAGES.find((p) => p.id === seg) ??
   null;
 
-function restrictToMembers() {
-  for (let i = PAGES.length - 1; i >= 0; i--) if (PAGES[i].section === ADMIN) PAGES.splice(i, 1);
+const SECTIONS = { public: [ANALYTICS], member: [ANALYTICS, QUERIES], developer: [ANALYTICS, QUERIES] };
+
+/**
+ * Drops the pages a tier can't open, and the cards whose panel it can't read
+ * (`keep`). Display only; the Worker refuses the data either way. An unknown
+ * tier gets the public pages.
+ */
+function restrictTo(tier, keep = () => true) {
+  const open = SECTIONS[tier] ?? SECTIONS.public;
+  for (let i = PAGES.length - 1; i >= 0; i--) {
+    const page = PAGES[i];
+    if (!open.includes(page.section)) {
+      PAGES.splice(i, 1);
+      continue;
+    }
+    page.modules = page.modules.filter(keep);
+    if (!page.groups) continue;
+    page.groups = page.groups
+      .map((g) => {
+        const modules = g.modules.filter(keep);
+        return { ...g, modules, count: modules.includes(g.count) ? g.count : undefined };
+      })
+      .filter((g) => g.modules.length);
+  }
 }
 
-export { PAGES, pageBySlug, pageSlug, restrictToMembers, slugify };
+export { PAGES, pageBySlug, pageSlug, restrictTo, slugify };

@@ -1,5 +1,6 @@
 import { href } from "./paths.js";
-import { pageSlug } from "./pages.js";
+import { PAGES, pageSlug } from "./pages.js";
+import { state } from "./state.js";
 
 /* ==========================================================================
    Formatting helpers
@@ -37,10 +38,15 @@ function avatar(id, size = 16, cls = "") {
  * Declared up here with the other formatters because module-scope consts like
  * `byLogin` reference it at initialization time.
  */
+const canDrill = (id) => PAGES.some((p) => p.id === id);
+const linkAttrs = (url) => (/^https:/.test(url) ? ` target="_blank" rel="noopener"` : " data-drilllink");
+
 const contribHref = (r) =>
-  href(`${pageSlug("contributor")}/${encodeURIComponent(r.login)}`);
+  canDrill("contributor")
+    ? href(`${pageSlug("contributor")}/${encodeURIComponent(r.login)}`)
+    : `https://github.com/${encodeURIComponent(r.login)}`;
 const contribLink = (login, { pfp = true } = {}) =>
-  `<a class="namelink" href="${contribHref({ login })}" data-drilllink>${
+  `<a class="namelink" href="${contribHref({ login })}"${linkAttrs(contribHref({ login }))}>${
     pfp ? avatar(login, 16) : ""}<span>${esc(login)}</span></a>`;
 
 /**
@@ -78,9 +84,11 @@ const bareRepo = (r) => String(r ?? "").split("/").pop();
  * COLUMNS.release.
  */
 const repoHref = (repo) =>
-  href(`${pageSlug("repo")}/${encodeURIComponent(bareRepo(repo))}`);
+  canDrill("repo")
+    ? href(`${pageSlug("repo")}/${encodeURIComponent(bareRepo(repo))}`)
+    : `https://github.com/${encodeURIComponent(state.data?.org ?? "GTNewHorizons")}/${encodeURIComponent(bareRepo(repo))}`;
 const repoLink = (repo, cls = "repo") =>
-  `<a class="${cls}" href="${repoHref(repo)}" data-drilllink>${esc(repo)}</a>`;
+  `<a class="${cls}" href="${repoHref(repo)}"${linkAttrs(repoHref(repo))}>${esc(repo)}</a>`;
 
 const fmt = n => (n == null ? "—" : Number(n).toLocaleString());
 const pctFmt = x => (x == null ? "—" : `${Math.round(x * 100)}%`);

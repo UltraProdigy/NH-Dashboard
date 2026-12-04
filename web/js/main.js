@@ -1,8 +1,9 @@
 import { state } from "./state.js";
 import { loadExclusions, loadLabels, onFiltersChange } from "./dream.js";
 import { render, renderMeta } from "./render.js";
-import { PAGES, restrictToMembers } from "./pages.js";
-import { isAdmin } from "./roles.js";
+import { PAGES, restrictTo } from "./pages.js";
+import { isAdmin, LIVE_PANELS, panelsFor } from "./roles.js";
+import { MODULES } from "./modules/index.js";
 import { readRoute } from "./router.js";
 import { bindPhotoCredits } from "./artwork.js";
 import { bindNestedWheel } from "./scroll.js";
@@ -44,9 +45,15 @@ try {
   state.role = who.role;
   state.viewer = who.login;
   state.viewerGroups = Array.isArray(who.groups) ? who.groups : [];
-  if (!isAdmin(who.role)) {
-    restrictToMembers();
-    setRole(who.role);
+  if (!isAdmin(who.role) || who.scoped) {
+    const opts = { scoped: Boolean(who.scoped) };
+    const panels = panelsFor(who.role, opts);
+    restrictTo(who.role, (id) => {
+      const reads = MODULES[id]?.reads;
+      return !LIVE_PANELS.includes(reads) || panels.includes(reads);
+    });
+    setRole(who.role, opts);
+    if (who.role === "public") document.getElementById("logout")?.remove();
     if (!PAGES.some((p) => p.id === state.page))
       state.page = (PAGES.find((p) => p.modules.length) ?? PAGES[0]).id;
   }
