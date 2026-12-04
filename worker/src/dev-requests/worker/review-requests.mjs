@@ -1,5 +1,5 @@
 import { parseJsonc } from "../scripts/lib/jsonc.mjs";
-import { reviewTeamsFor, validateReviewsConfig } from "../scripts/lib/reviews-config.mjs";
+import { isIgnoredAuthor, reviewTeamsFor, validateReviewsConfig } from "../scripts/lib/reviews-config.mjs";
 import { createWorkerGithubRequest } from "./github.mjs";
 
 export const REVIEWS_CONFIG_PATH = "config/reviews.jsonc";
@@ -28,6 +28,9 @@ export async function readReviewsConfig(request, orgManagerRepo) {
 export async function requestReviews({ payload, config, request }) {
   const repository = payload.repository.full_name;
   const { number } = payload.pull_request;
+  if (isIgnoredAuthor(config, payload.pull_request.user?.login)) {
+    return [];
+  }
   const requested = new Set((payload.pull_request.requested_teams ?? []).map((team) => team.slug?.toLowerCase()));
   const teams = reviewTeamsFor(config, payload.repository.name).filter((team) => !requested.has(team));
 

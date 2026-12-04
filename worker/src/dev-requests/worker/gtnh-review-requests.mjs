@@ -12,7 +12,7 @@ export async function forwardReviewRequest(event, payload, env) {
   const { repository, pull_request: pullRequest } = payload;
   const body = {
     repository: { full_name: repository.full_name, name: repository.name },
-    pull_request: { number: pullRequest.number, requested_teams: (pullRequest.requested_teams ?? []).map(({ slug }) => ({ slug })) },
+    pull_request: { number: pullRequest.number, user: { login: pullRequest.user?.login }, requested_teams: (pullRequest.requested_teams ?? []).map(({ slug }) => ({ slug })) },
   };
   const object = env.REVIEW_REQUESTS.getByName(repository.full_name.toLowerCase());
   const response = await object.fetch("https://review-requests.internal/request", { method: "POST", body: JSON.stringify(body) });

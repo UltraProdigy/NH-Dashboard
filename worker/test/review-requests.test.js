@@ -40,7 +40,7 @@ test("ready pull requests reach the review requests object in the app Worker", a
   assert.equal(await deliver({ action: "opened", repository, pull_request: pullRequest }, { REVIEW_REQUESTS: reviews }), 200);
   assert.equal(await deliver({ action: "opened", repository, pull_request: { ...pullRequest, draft: true } }, { REVIEW_REQUESTS: reviews }), 200);
   assert.equal(await deliver({ action: "opened", repository, pull_request: pullRequest }, {}), 200);
-  assert.deepEqual(reviews.sent, [{ name: "gtnewhorizons/angelica", body: { repository: { full_name: "GTNewHorizons/Angelica", name: "Angelica" }, pull_request: { number: 9, requested_teams: [] } } }]);
+  assert.deepEqual(reviews.sent, [{ name: "gtnewhorizons/angelica", body: { repository: { full_name: "GTNewHorizons/Angelica", name: "Angelica" }, pull_request: { number: 9, user: { login: "tester" }, requested_teams: [] } } }]);
 });
 
 test("a failed review request fails the delivery so it is redelivered", async () => {
