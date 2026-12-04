@@ -1,13 +1,17 @@
 /**
- * The dashboard's read API, served by the app Worker behind Cloudflare Access.
- * The webhook Worker only uses handleHealth, for the deploy check.
+ * The dashboard's read API, served by the app Worker behind Cloudflare Access and,
+ * for the tiers below admin, by the main `dashboard` Worker. The webhook Worker
+ * only uses handleHealth, for the deploy check.
+ *
+ * `view` is the main Worker's: it reads `<name>@<view>` and answers under the
+ * plain name, so the page never knows which version it got.
  */
 
 import { refreshTier } from "./recompute.js";
 import { facets, parseSearch, search } from "./search.js";
 import { subject } from "./panels/drilldown-subject.js";
 import { scopedDb } from "./scope.js";
-import { panelsFor } from "../../web/js/roles.js";
+import { panelsFor, VERSIONED_PANELS } from "../../web/js/roles.js";
 import { DEFAULT_ORG } from "../../src/shared/analytics-rules.js";
 
 export const JSON_HEADERS = {
@@ -20,10 +24,21 @@ export function json(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
 }
 
-export async function handleVersion(env) {
+const ADMIN_STAMPS = ["build_updates_at", "dream_filters_at", "team_exclusions_at"];
+
+const rowName = (name, view) => {
+  if (!view) return name;
+  if (!VERSIONED_PANELS.includes(name)) throw new Error(`${name} has no versions`);
+  return `${name}@${view}`;
+};
+
+export async function handleVersion(env, { scoped = false } = {}) {
+  const keys = ["version", "checked_at", "behind", ...(scoped ? [] : ADMIN_STAMPS)];
   const { results } = await env.DB.prepare(
-    "SELECT key, value FROM meta WHERE key IN ('version', 'checked_at', 'behind', 'build_updates_at', 'dream_filters_at', 'team_exclusions_at')",
-  ).all();
+    `SELECT key, value FROM meta WHERE key IN (${keys.map(() => "?").join(", ")})`,
+  )
+    .bind(...keys)
+    .all();
   const meta = Object.fromEntries(results.map((r) => [r.key, r.value]));
 
   let behind = [];
@@ -31,10 +46,10 @@ export async function handleVersion(env) {
     behind = JSON.parse(meta.behind ?? "[]");
   } catch {}
 
+  const head = { version: Number(meta.version ?? 0), checkedAt: meta.checked_at ?? null, behind };
+  if (scoped) return json(head);
   return json({
-    version: Number(meta.version ?? 0),
-    checkedAt: meta.checked_at ?? null,
-    behind,
+    ...head,
     updatesAt: meta.build_updates_at ?? null,
     filtersAt: meta.dream_filters_at ?? null,
     teamExclusionsAt: meta.team_exclusions_at ?? null,
@@ -174,11 +189,11 @@ export async function handleFacets(env) {
  * holds regardless of plan: rebuilding a 720 KB panel on every page load would
  * be the same work repeated for an answer that changes every ten minutes.
  */
-export async function handlePanel(env, name) {
+export async function handlePanel(env, name, { view } = {}) {
   const row = await env.DB.prepare(
     "SELECT json, computed_at FROM panel_cache WHERE name = ?",
   )
-    .bind(name)
+    .bind(rowName(name, view))
     .first();
 
   if (!row) return json({ error: "no such panel, or never computed" }, 404);
@@ -263,17 +278,18 @@ const EMPTY = {
  * may read, straight from the cache. The cached JSON is spliced in as text
  * rather than parsed and re-serialised, since it runs to megabytes.
  */
-export async function handleDashboard(env, role) {
-  const names = panelsFor(role);
+export async function handleDashboard(env, role, { view } = {}) {
+  const names = panelsFor(role, { scoped: Boolean(view) });
+  const stored = names.map((n) => rowName(n, view));
   const [{ results }, checked] = await Promise.all([
     env.DB.prepare(
-      `SELECT name, json, computed_at FROM panel_cache WHERE name IN (${names.map(() => "?").join(", ")})`,
+      `SELECT name, json, computed_at FROM panel_cache WHERE name IN (${stored.map(() => "?").join(", ")})`,
     )
-      .bind(...names)
+      .bind(...stored)
       .all(),
     env.DB.prepare("SELECT value FROM meta WHERE key = 'checked_at'").first(),
   ]);
-  const rows = new Map(results.map((r) => [r.name, r]));
+  const rows = new Map(results.map((r) => [names[stored.indexOf(r.name)], r]));
 
   let trackedLabels = [];
   const byLabel = rows.get("byLabel");

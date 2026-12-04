@@ -1,7 +1,7 @@
 /**
  * Which panels the page loads, and which of them only the admin team may read.
- * Shared with the app Worker, which refuses ADMIN_PANELS to everyone else, so
- * the two lists can't drift.
+ * Shared with both Workers, which refuse what a tier may not read, so the lists
+ * can't drift.
  */
 
 export const LIVE_PANELS = [
@@ -20,7 +20,18 @@ export const LIVE_PANELS = [
 
 export const ADMIN_PANELS = ["approvedUnmerged", "changesRequested", "labelSync", "labelUsage"];
 
+// The live panels the recompute also writes as <row>@public and <row>@<set>.
+// Every other panel holds every repo, so a scoped site never serves it.
+export const VERSIONED_PANELS = ["contributors", "analytics", "issues", "repos"];
+
 export const isAdmin = (role) => role === "admin";
 
-export const panelsFor = (role) =>
-  isAdmin(role) ? LIVE_PANELS : LIVE_PANELS.filter((p) => !ADMIN_PANELS.includes(p));
+/**
+ * `scoped` is the main Worker, whose rows follow GitHub access. The public tier
+ * is always scoped; `member` without it is a member on the admin Worker.
+ */
+export function panelsFor(tier, { scoped = false } = {}) {
+  if (isAdmin(tier) && !scoped) return LIVE_PANELS;
+  const open = LIVE_PANELS.filter((p) => !ADMIN_PANELS.includes(p));
+  return scoped || !["member", "admin"].includes(tier) ? open.filter((p) => VERSIONED_PANELS.includes(p)) : open;
+}
