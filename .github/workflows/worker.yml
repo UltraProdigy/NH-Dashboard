@@ -101,6 +101,7 @@ jobs:
           npx wrangler deploy
           npx wrangler deploy -c wrangler.relay.toml
           npx wrangler deploy -c wrangler.app.toml
+          npx wrangler deploy -c wrangler.dashboard.toml
 
       # A deploy that uploads and then answers 500 is worse than a failed one,
       # because the run is green. `/api/health` touches D1 on every table it
@@ -120,3 +121,16 @@ jobs:
           code=$(curl -s -o /dev/null -w "%{http_code}" "https://nh-dashboard-app.gtnh.workers.dev/api/dashboard")
           echo "unauthenticated /api/dashboard: $code"
           case "$code" in 2??) exit 1 ;; esac
+
+      # The main dashboard is public. Its API must answer, and nothing an admin
+      # reads may exist there. A new workers.dev name can take a moment to
+      # resolve on the first deploy, hence the retries.
+      - name: Check the public dashboard
+        run: |
+          base="https://dashboard.gtnh.workers.dev"
+          for i in 1 2 3 4 5 6; do curl -fsS -o /dev/null "$base/api/version" && break; [ "$i" = 6 ] && exit 1; sleep 10; done
+          for path in /api/panel/labelSync /api/panel/ciHealth /api/recompute /api/permissions /api/search; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" "$base$path")
+            echo "$path: $code"
+            [ "$code" = 404 ] || exit 1
+          done
