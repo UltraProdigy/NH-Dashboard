@@ -17,7 +17,7 @@ const REPO_EDGES = `repositories(first: 100, after: $repos) { ${PAGE} edges { pe
 const COLLABORATORS = `collaborators(affiliation: DIRECT, first: 100, after: $collaborators) { ${PAGE} edges { permission permissionSources { roleName permission source { __typename } } node { login } } }`;
 
 const MEMBERS = `query($org: String!, $after: String) {
-  organization(login: $org) { membersWithRole(first: 100, after: $after) { ${PAGE} edges { role node { login } } } }
+  organization(login: $org) { membersWithRole(first: 100, after: $after) { ${PAGE} edges { role node { login databaseId } } } }
 }`;
 
 const TEAMS = `query($org: String!, $after: String, $members: String, $repos: String) {
@@ -94,9 +94,15 @@ export async function fetchPermissions(token, org, { query = graphql, request = 
   const q = (text, vars) => query(token, text, { org, ...vars });
 
   const members = {};
+  const ids = {};
   await pages(
     async (after) => (await q(MEMBERS, { after })).organization.membersWithRole,
-    (conn) => { for (const e of conn.edges) members[e.node.login] = e.role === "ADMIN" ? "owner" : "member"; },
+    (conn) => {
+      for (const e of conn.edges) {
+        members[e.node.login] = e.role === "ADMIN" ? "owner" : "member";
+        if (Number.isInteger(e.node.databaseId)) ids[e.node.login] = e.node.databaseId;
+      }
+    },
     maxPages,
   );
 
@@ -172,6 +178,7 @@ export async function fetchPermissions(token, org, { query = graphql, request = 
       login: org,
       base: info.default_repository_permission ?? null,
       members,
+      ids,
       roles,
       rolesError,
       invites: invitations.map((i) => ({

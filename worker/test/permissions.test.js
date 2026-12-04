@@ -23,7 +23,7 @@ const check = (n, ok, d = "") => {
 const ORG = "GTNewHorizons";
 const AT = "2026-11-02T20:00:00.000Z";
 const page = (hasNextPage, endCursor = null) => ({ hasNextPage, endCursor });
-const member = (login, role) => ({ role, node: { login } });
+const member = (login, role, databaseId) => ({ role, node: { login, ...(databaseId ? { databaseId } : {}) } });
 const repoEdge = (databaseId, permission) => ({ permission, node: { databaseId } });
 const source = (type, roleName, permission) => ({ roleName, permission, source: { __typename: type } });
 const collab = (login, permission, sources) => ({ permission, permissionSources: sources, node: { login } });
@@ -36,7 +36,7 @@ function fakeGitHub({ failOn = null, noRoles = false } = {}) {
     if (text.includes("membersWithRole")) {
       return vars.after
         ? { organization: { membersWithRole: { pageInfo: page(false), edges: [member("carol", "MEMBER")] } } }
-        : { organization: { membersWithRole: { pageInfo: page(true, "m1"), edges: [member("alice", "ADMIN"), member("bob", "MEMBER")] } } };
+        : { organization: { membersWithRole: { pageInfo: page(true, "m1"), edges: [member("alice", "ADMIN", 101), member("bob", "MEMBER", 102)] } } };
     }
     if (text.includes("team(slug")) {
       const team = {};
@@ -127,6 +127,8 @@ console.log("\nthe reader\n");
   const snap = await fetchPermissions("t", ORG, { query: gh.query, request: gh.request });
   check("members are read across pages with owners marked",
     JSON.stringify(snap.org.members) === JSON.stringify({ alice: "owner", bob: "member", carol: "member" }), JSON.stringify(snap.org.members));
+  check("each member's GitHub user id is kept, and one GitHub didn't send is left out",
+    JSON.stringify(snap.org.ids) === JSON.stringify({ alice: 101, bob: 102 }), JSON.stringify(snap.org.ids));
   check("the base permission comes from the org", snap.org.base === "read");
   check("pending org invites are read across pages",
     snap.org.invites.length === 2 && snap.org.invites[0].login === "newbie" && snap.org.invites[0].by === "alice" && snap.org.invites[1].email === "x@example.com");
@@ -232,8 +234,8 @@ console.log("\nthe Durable Object\n");
   check("GET /snapshot gives the stored snapshot back with when it was read",
     read.readAt === "2026-11-02T20:10:00.000Z" && read.org.base === "none" && read.repos[2].archived === true && Object.keys(read.teams).length === 0, JSON.stringify(read).slice(0, 200));
   const entities = await (await obj.fetch(new Request("https://permissions/entities"))).json();
-  check("GET /entities gives just the org, teams and repos",
-    Object.keys(entities).sort().join() === "org,repos,teams" && entities.repos[2].archived === true, Object.keys(entities).join());
+  check("GET /entities gives just the org, teams and repos, with when they were read",
+    Object.keys(entities).sort().join() === "org,readAt,repos,teams" && entities.readAt === read.readAt && entities.repos[2].archived === true, Object.keys(entities).join());
   check("anything else is a 404", (await obj.fetch(new Request("https://permissions/nope"))).status === 404);
 }
 
@@ -398,8 +400,14 @@ console.log("\nwebhook patches\n");
 
   let r = p("organization", { action: "member_added", membership: { role: "admin", user: { login: "neo" } } });
   check("a new member is added with their role", r.s.org.members.neo === "owner" && r.touched.has("org"));
+  r = p("organization", { action: "member_added", membership: { role: "member", user: { login: "neo", id: 77 } } });
+  check("and with their user id when the delivery has it", r.s.org.ids?.neo === 77);
   r = p("organization", { action: "member_removed", membership: { role: "member", user: { login: "carol" } } });
   check("a member who leaves is taken off the org and every team", !("carol" in r.s.org.members) && !("carol" in r.s.teams[10].members) && r.touched.has("team:10"));
+  const gone = richSnapshot();
+  gone.org.ids = { carol: 5, bob: 6 };
+  applyDelivery(gone, "organization", trimPayload({ action: "member_removed", membership: { role: "member", user: { login: "carol", id: 5 } } }));
+  check("and their user id goes with them", !("carol" in gone.org.ids) && gone.org.ids.bob === 6);
   r = p("organization", { action: "member_invited", invitation: { login: "newbie", role: "direct_member", created_at: AT, inviter: { login: "alice" } } });
   check("an invite is added to pending", r.s.org.invites[0]?.login === "newbie" && r.s.org.invites[0].by === "alice");
   const s = richSnapshot();

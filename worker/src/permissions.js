@@ -221,7 +221,7 @@ export function trimPayload(p) {
     member: who(p.member),
     sender: who(p.sender),
     organization: p.organization ? { login: p.organization.login } : null,
-    membership: p.membership ? { role: p.membership.role, user: who(p.membership.user) } : null,
+    membership: p.membership ? { role: p.membership.role, user: p.membership.user ? { login: p.membership.user.login, id: p.membership.user.id ?? null } : null } : null,
     invitation: p.invitation ? { login: p.invitation.login ?? null, email: p.invitation.email ?? null, role: p.invitation.role ?? null,
       created_at: p.invitation.created_at ?? null, inviter: who(p.invitation.inviter) } : null,
   };
@@ -242,10 +242,13 @@ export function applyDelivery(snap, event, p) {
     const login = p.membership?.user?.login ?? null;
     if (p.action === "member_added" && login) {
       org.members[login] = p.membership.role === "admin" ? "owner" : "member";
+      const id = p.membership.user?.id;
+      if (Number.isInteger(id)) org.ids = { ...org.ids, [login]: id };
       org.invites = (org.invites ?? []).filter((i) => i.login !== login);
       touched.add("org");
     } else if (p.action === "member_removed" && login) {
       delete org.members[login];
+      if (org.ids) delete org.ids[login];
       touched.add("org");
       for (const t of Object.values(snap.teams)) if (login in t.members) { delete t.members[login]; touchTeam(t); }
     } else if (p.action === "member_invited" && p.invitation) {
@@ -563,7 +566,7 @@ export class Permissions {
       return Response.json(this.read());
     }
     if (url.pathname === "/entities" && request.method === "GET") {
-      return Response.json(this.snapshot());
+      return Response.json({ readAt: this.meta("read_at"), ...this.snapshot() });
     }
     if (url.pathname === "/teams" && request.method === "GET") {
       return Response.json(this.teamHistory());
