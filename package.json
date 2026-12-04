@@ -25,6 +25,7 @@
     "test:exclusion": "node --experimental-sqlite --env-file-if-exists=.env test/exclusion.test.js",
     "test:handlers": "node --experimental-sqlite worker/test/handlers.test.js",
     "test:app": "node --experimental-sqlite worker/test/app.test.js",
+    "test:dashboard": "node --experimental-sqlite worker/test/dashboard.test.js",
     "test:event-log": "node --experimental-sqlite worker/test/event-log.test.js",
     "test:permissions": "node --experimental-sqlite worker/test/permissions.test.js",
     "test:permission-jobs": "node --experimental-sqlite worker/test/permission-jobs.test.js",

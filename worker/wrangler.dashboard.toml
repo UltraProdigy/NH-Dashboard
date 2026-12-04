@@ -1,0 +1,25 @@
+# The main dashboard: public, member and developer tiers on the same web/ pages.
+# Admins keep nh-dashboard-app behind Access. Nothing here can change the org, so
+# no GitHub App key, Permissions object or Org-Manager binding belongs in it.
+name = "dashboard"
+main = "src/dashboard.js"
+compatibility_date = "2026-08-29"
+workers_dev = true
+preview_urls = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "nh-dashboard"
+database_id = "ed20adc3-f434-4f0a-8832-80862af30201"
+
+[assets]
+directory = "../web"
+binding = "ASSETS"
+not_found_handling = "404-page"
+run_worker_first = ["/api/*"]
+
+[observability]
+enabled = true
+
+[vars]
+GITHUB_ORG = "GTNewHorizons"

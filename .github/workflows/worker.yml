@@ -73,6 +73,7 @@ jobs:
           npm run test:label-plan
           npm run test:label-sync
           npm run test:app
+          npm run test:dashboard
           npm run test:csp
           npm run test:recompute
           npm run test:access-sets
