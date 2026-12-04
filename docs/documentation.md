@@ -250,7 +250,8 @@ backfill-prs, freshness and the rest), then `wrangler deploy` for each Worker,
 then three checks: `/api/health` on the webhook Worker must answer,
 `/api/dashboard` on the app Worker must *not* answer without a login (a 200
 fails the run), and on `dashboard` the public API must answer while an admin
-panel and `/api/recompute` are 404s.
+panel and `/api/recompute` are 404s, and `/api/whoami` without a cookie must
+say `public`.
 
 **`src/shared/**` is in the path filter deliberately.** The panels import their
 rules from there and those modules are compiled into the bundle, so a change
@@ -272,8 +273,14 @@ that the cached panels hide. Set secrets with `wrangler secret put NAME` (add
 `-c wrangler.app.toml` for the app) or in the Cloudflare dashboard; they
 survive deploys.
 
-`dashboard` has no secrets yet. It must never get `ORG_MANAGER_PRIVATE_KEY` or
-any key that can change team membership.
+`dashboard` has one secret, `GITHUB_OAUTH_CLIENT_SECRET`, the sign-in OAuth
+App's (`wrangler secret put GITHUB_OAUTH_CLIENT_SECRET -c wrangler.dashboard.toml`).
+The App's client ID is public and goes in `GITHUB_OAUTH_CLIENT_ID` in
+`wrangler.dashboard.toml`; while it's empty, sign-in is off and everyone is
+public. `dashboard` must never get `GH_APP_PRIVATE_KEY`,
+`ORG_MANAGER_PRIVATE_KEY` or any other App key: it would put private repos or
+team membership one bug away from the public. The tiers it serves come from D1
+instead (see **The main dashboard**).
 
 `nh-discord-relay` has its own: `GITHUB_WEBHOOK_SECRET` (the org webhook's,
 not the App's), `DISCORD_WEBHOOK_URL`, `DISCORD_ADMIN_WEBHOOK_URL` and,
@@ -564,8 +571,9 @@ rows, and they are harmless.
 `dashboard.gtnh.workers.dev` is the dashboard for everyone below admin, with no
 Cloudflare Access and so no seat limit. It serves the same `web/` pages as the
 admin Worker; the API answers per tier and the sidebar hides what the tier
-can't open. The plan is in the "Developer Login Plan" project doc. Only the
-public tier is built so far: no login, Org Analytics only.
+can't open. The plan is in the "Developer Login Plan" project doc. Built so
+far: the public tier, and signing in. Signed-in members and developers still
+read the public versions and only Org Analytics; their own pages come next.
 
 **What it serves.** Every read is a `<row>@public` version (see **Access sets
 and panel versions**), answered under the plain name, so the page doesn't know
@@ -573,7 +581,7 @@ which version it got:
 
 | Route | Returns |
 |---|---|
-| `/api/whoami` | `{ role: "public", scoped: true }` |
+| `/api/whoami` | `{ role, scoped: true, login, signedIn }`, plus `note` when a signed-in person gets the public tier and `adminUrl` for admins |
 | `/api/version` | `version`, `checkedAt` and `behind` only, without the admin Worker's Updates, filter and exclusion stamps |
 | `/api/dashboard` | The public panels from their `@public` rows |
 | `/api/panel/:name` | One of `panelsFor("public")` from its `@public` row |
@@ -588,6 +596,57 @@ Without an `@public` row the panel is down, never the full row. Responses are
 The Worker binds D1 and the static files only: no GitHub App key, Permissions
 object or Org-Manager binding.
 
+**Signing in.** The dashboard runs its own GitHub login (`worker/src/auth.js`),
+with an OAuth App owned by GTNewHorizons, separate from the one Access uses.
+GitHub only says who someone is; what they get comes from `member_access`.
+
+1. `/auth/login` makes a random `state` and a PKCE verifier, keeps both in a
+   ten-minute `__Host-signin` cookie, and sends the browser to GitHub with no
+   scopes.
+2. `/auth/callback` checks `state` against the cookie (no GitHub call
+   otherwise), exchanges the code with the verifier, and asks `GET /user` for
+   the numeric `id` and `login`. The GitHub token is then revoked
+   (`DELETE /applications/{client_id}/token`); it is never stored.
+3. The person must have a `member_access` row with their **user id** and a
+   tier, and the snapshot behind the table must have been read from GitHub in
+   the last 24 hours. Otherwise no session is made and the page says why
+   (`?signin=not-member`, `unavailable`, `failed`, `cancelled`).
+4. The session is a random 32-byte token in `__Host-session` (HttpOnly, Secure,
+   SameSite=Lax, Path=/, no Domain), for seven days. D1's `sessions` row keys
+   on the token's SHA-256 and holds the user id, login and dates only. A sign-in
+   sweeps expired rows, replaces the browser's previous session and keeps each
+   person's newest five.
+
+Matching on the user id means a renamed account keeps its tier and a new account
+that takes an old login gets nothing.
+
+**Every request re-checks.** A request that needs to know who's asking joins
+its session to `member_access` on the user id, so the tier is whatever the
+recompute last stored: someone who leaves the org or moves to hiatus loses the
+tier within a tick, without signing in again. If the snapshot is over a day old
+(`meta.access_read_at`), everyone signed in gets the public tier. An unknown,
+malformed or expired cookie is the public tier and is cleared. `/api/version`
+carries nobody's data, so it never reads a session.
+
+| Tier on the main Worker | Who |
+|---|---|
+| `public` | No session, or signed in but not (or no longer) a member |
+| `member` | Org member, including Developers on Hiatus |
+| `developer` | Under Developers; admins too, with a link to the admin Worker |
+
+**Signing out** is a `POST /auth/logout` whose `Origin` must be the dashboard's
+own: it deletes the row and clears the cookie. The page's CSP forbids form
+posts, so the sidebar's **Sign out** sends it with `fetch`. Deleting a person's
+`sessions` rows cuts them off at once. On the main Worker the sidebar shows
+**Sign in** to the public tier and **Sign out** once signed in, with a short note
+when a sign-in didn't give more than the public tier (`web/js/account.js`).
+
+**Setting it up.** Create an OAuth App under GTNewHorizons → Settings →
+Developer settings → OAuth Apps, with callback
+`https://dashboard.gtnh.workers.dev/auth/callback`. Put its client ID in
+`wrangler.dashboard.toml` and its secret with `wrangler secret put`. Run
+migration `016-dashboard-login.sql` first.
+
 **Which panels a tier reads.** `panelsFor(tier, { scoped })` in
 `web/js/roles.js`. On this Worker (`scoped`) every tier reads only
 `VERSIONED_PANELS`, the live panels the recompute also writes per access set.
@@ -601,7 +660,8 @@ and Label mix and Actions load on PR Analytics. Without the drilldown pages,
 contributor and repo names link to GitHub instead. **Sign out** is removed.
 
 **Edge cache.** Public answers go through the Cache API (`edge-cache.js`), so
-most anonymous views never reach D1. Keys are built by the Worker under
+most anonymous views never reach D1. Only the public tier is answered from it;
+a signed-in member's reads go to D1. Keys are built by the Worker under
 `/__edge/public/`, never from the request. `/api/version` is kept 30 seconds;
 `/api/dashboard` and each panel 10 minutes under a key that carries the
 version, so a bump is never answered from an older copy. Anything per person
@@ -612,7 +672,12 @@ bump the version too, which costs one D1 read per public panel per data centre.
 full or per-set row is ever served (including before the versions exist), that
 `/api/version` has no admin stamps, that admin panels and routes are 404s, the
 edge cache's keys and version bump, the Worker's bindings, and the public
-sidebar.
+sidebar. `npm run test:login`, also in the workflow, covers signing in against
+a fake GitHub: the redirect and its cookie, a mismatched or missing `state`, the
+PKCE exchange and token revocation, non-members, outside collaborators and
+reused logins, each tier (hiatus as member, admin as developer), expired and
+forged sessions, an ex-member and a tier drop on the next request, a stale
+snapshot, sign-out's `Origin` check, and the session housekeeping.
 
 ### Folded panels
 
@@ -750,6 +815,14 @@ is the first 12 hex digits of the SHA-256 of its sorted names; the empty set is
 - Migration `015-access-sets.sql` creates the tables. Until it runs, the
   recompute reports `failed.access` and builds no versions; the full panels are
   unaffected.
+- Each `member_access` row also carries the member's GitHub `user_id` (from
+  `org.ids` in the snapshot) and their dashboard `tier` (see **Dashboard tiers**
+  in `Calculations.md`), for the main dashboard's sign-in. Both are part of
+  the hash, so a tier change alone rewrites that one row. After each good read
+  the recompute stores the snapshot's `readAt` in `meta.access_read_at`.
+  Migration `016-dashboard-login.sql` adds the columns and `sessions`; until it
+  runs, the recompute reports `failed.access` and the stored versions stop
+  moving.
 
 **Versions.** When the hourly fold panels are due, each also gets:
 
@@ -3312,7 +3385,7 @@ so its read never delays the cards. With NH-Dashbot it reads
 
 | What | How |
 |---|---|
-| Members and owners | GraphQL `membersWithRole` |
+| Members and owners, with each one's user id | GraphQL `membersWithRole` |
 | Pending org invites | REST `GET /orgs/{org}/invitations` |
 | Base permission | REST `GET /orgs/{org}`, `default_repository_permission` |
 | Teams: slug, name, privacy, parent, members with role, repos with level | GraphQL `teams`, with follow-up pages for a team past 100 members or repos |

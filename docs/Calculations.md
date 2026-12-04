@@ -2011,6 +2011,24 @@ Source: `worker/src/access-sets.js`, run by the recompute every tick.
   is `public`.
 - **Empty case:** with no whole snapshot, the stored sets aren't changed.
 
+### Dashboard tiers
+
+Which tier a signed-in member gets on the main dashboard. Source: `tiersOf` in
+`worker/src/access-sets.js`, stored with the access set in `member_access`.
+
+- **On a team** means on it or on any team under it, as GitHub counts it.
+  Teams are found by slug (`ADMIN_TEAM`, `DEVELOPERS_TEAM`, `HIATUS_TEAM` on
+  the webhook Worker), without case.
+- **Order:** on the admin team → `admin`; else on Developers on Hiatus →
+  `member`, even if still under Developers; else under Developers →
+  `developer`; else `member`. The main Worker serves `admin` as `developer`
+  plus a link to the admin Worker.
+- **Matched by GitHub user id** (`org.ids` in the snapshot), not login. A
+  member with no id in the snapshot can't sign in until it has one.
+- **Empty case:** a team missing from the snapshot grants nothing. If GitHub
+  wasn't read in the last 24 hours (`meta.access_read_at`), every signed-in
+  viewer gets the public tier.
+
 ### Panel versions
 
 `<row>@public` and `<row>@<key>` are the hourly fold panels over a subset of
@@ -2324,6 +2342,7 @@ Add an entry when a definition changes, not when data moves. Newest first.
 
 | Date | Metric | Change |
 |---|---|---|
+| 2026-12-04 | Dashboard tiers | New, for the main dashboard's sign-in. Admin team, then hiatus (member), then Developers and the teams under it (developer), else member; matched on the GitHub user id. No existing figure moves. See **Dashboard tiers**. |
 | 2026-11-29 | Access sets, panel versions | New, for the public dashboard; nothing serves them yet. No existing figure moves: the full panels are byte-identical with versions on. Each org member's set is the private repos **Effective access** gives them. A version is a fold panel over the public repos plus a set's own. See **Access sets** and **Panel versions**. |
 | 2026-11-29 | Repo Activity, Contributor Activity, search pickers, label usage, drilldown picker index | Computed in JS from the same single read of `pull_requests`, `reviews` and `issues` the PR and Issue Analytics folds use, instead of their own ~40 SQL queries. No figure moves: each is byte-identical to its SQL panel on the production export, at two clocks and with repos excluded. See **Repo activity metrics**, **Contributor metrics**, **Drilldown metrics** and **Label metrics**. |
 | 2026-11-29 | Issue Analytics (every figure) | Computed in JS from one read of `issues` instead of ~44 SQL queries, sharing the parsed issue records and first-issue map with later folds. No figure moves: the output is byte-identical to the SQL panel on the production export, at two clocks and with repos excluded. See **Issue metrics**. |
