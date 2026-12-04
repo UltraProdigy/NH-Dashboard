@@ -212,7 +212,7 @@ Behind those rules sits a Content Security Policy in a `<meta>` tag. Scripts loa
 `<script>` and inline handlers like `onerror=` are refused. That means a value
 that slips past `esc()` can put markup on the page but can't run anything.
 Event handling belongs in a listener in JS, the way `main.js` removes broken
-avatars. `connect-src` allows only the page's own origin (the app Worker) and
+avatars. `connect-src` allows only the page's own origin (the Worker that served it) and
 `http://localhost:8787`, so `?api=` can't point the page at any other origin. Inline `style` attributes are
 still allowed, because the cards set widths and colors that way.
 
@@ -229,12 +229,13 @@ checks it is.
 
 ### Deploying the Workers
 
-There are two Workers on the one D1 database, and a third that doesn't use it:
+There are three Workers on the one D1 database, and a fourth that doesn't use it:
 
 | Worker | Config | Serves | Behind Access |
 |---|---|---|---|
 | `nh-dashboard` | `worker/wrangler.toml`, `src/index.js` | `/webhook`, the cron recompute, `/api/health` | No |
 | `nh-dashboard-app` | `worker/wrangler.app.toml`, `src/app.js` | `web/` as static files, and the read API under `/api/` | Yes |
+| `dashboard` | `worker/wrangler.dashboard.toml`, `src/dashboard.js` | The same `web/`, and the public tier's API (see **The main dashboard**) | No |
 | `nh-discord-relay` | `worker/wrangler.relay.toml`, `src/relay.js` | The org webhook on its way to Discord (see **GitHub Webhook**) | No |
 
 They're split because GitHub's webhooks can't log in, and Cloudflare's Access
@@ -242,12 +243,14 @@ for Workers covers every hostname a Worker has. So the webhook Worker serves no
 dashboard data at all, only row counts on `/api/health`, and everything a person
 reads comes from the app Worker.
 
-`.github/workflows/worker.yml` deploys all three on any push to `main` touching
+`.github/workflows/worker.yml` deploys all four on any push to `main` touching
 `worker/**`, `src/shared/**`, `web/**` or the lockfile. It runs the
-self-contained suites first (handlers, app, csp, recompute, backfill-prs,
-freshness), then `wrangler deploy` for each Worker, then two checks:
-`/api/health` on the webhook Worker must answer, and `/api/dashboard` on the
-app Worker must *not* answer without a login. A 200 there fails the run.
+self-contained suites first (handlers, app, dashboard, csp, recompute,
+backfill-prs, freshness and the rest), then `wrangler deploy` for each Worker,
+then three checks: `/api/health` on the webhook Worker must answer,
+`/api/dashboard` on the app Worker must *not* answer without a login (a 200
+fails the run), and on `dashboard` the public API must answer while an admin
+panel and `/api/recompute` are 404s.
 
 **`src/shared/**` is in the path filter deliberately.** The panels import their
 rules from there and those modules are compiled into the bundle, so a change
@@ -268,6 +271,9 @@ Verify button. It must be the PKCS#8 file (`nh-dashbot-pk8.pem`), pasted whole.
 that the cached panels hide. Set secrets with `wrangler secret put NAME` (add
 `-c wrangler.app.toml` for the app) or in the Cloudflare dashboard; they
 survive deploys.
+
+`dashboard` has no secrets yet. It must never get `ORG_MANAGER_PRIVATE_KEY` or
+any key that can change team membership.
 
 `nh-discord-relay` has its own: `GITHUB_WEBHOOK_SECRET` (the org webhook's,
 not the App's), `DISCORD_WEBHOOK_URL`, `DISCORD_ADMIN_WEBHOOK_URL` and,
@@ -553,6 +559,61 @@ A few rules sit on top of that:
 `dirty` and `dirty_subjects` are no longer read. Production D1 still has both
 rows, and they are harmless.
 
+### The main dashboard
+
+`dashboard.gtnh.workers.dev` is the dashboard for everyone below admin, with no
+Cloudflare Access and so no seat limit. It serves the same `web/` pages as the
+admin Worker; the API answers per tier and the sidebar hides what the tier
+can't open. The plan is in the "Developer Login Plan" project doc. Only the
+public tier is built so far: no login, Org Analytics only.
+
+**What it serves.** Every read is a `<row>@public` version (see **Access sets
+and panel versions**), answered under the plain name, so the page doesn't know
+which version it got:
+
+| Route | Returns |
+|---|---|
+| `/api/whoami` | `{ role: "public", scoped: true }` |
+| `/api/version` | `version`, `checkedAt` and `behind` only, without the admin Worker's Updates, filter and exclusion stamps |
+| `/api/dashboard` | The public panels from their `@public` rows |
+| `/api/panel/:name` | One of `panelsFor("public")` from its `@public` row |
+
+Everything else under `/api/` is a 404, for any method: admin panels, panels
+with no versions (`needsRelease`, `byLabel`, `ciHealth`), search, drilldowns
+and every admin route. The name regex doesn't accept `@`, so a version row
+can't be asked for by name, and nothing in the request picks the version.
+Without an `@public` row the panel is down, never the full row. Responses are
+`private, no-store` with no CORS header.
+
+The Worker binds D1 and the static files only: no GitHub App key, Permissions
+object or Org-Manager binding.
+
+**Which panels a tier reads.** `panelsFor(tier, { scoped })` in
+`web/js/roles.js`. On this Worker (`scoped`) every tier reads only
+`VERSIONED_PANELS`, the live panels the recompute also writes per access set.
+`panelsFor("member")` without `scoped` is a member on the admin Worker and keeps
+every non-admin panel. An unknown tier gets the scoped list.
+
+**The sidebar.** `restrictTo(tier, keep)` in `pages.js` drops the sections a
+tier can't open and every card whose `reads` names a panel it can't read. For
+the public tier that leaves Org Analytics without the CI card on Org Overview
+and Label mix and Actions load on PR Analytics. Without the drilldown pages,
+contributor and repo names link to GitHub instead. **Sign out** is removed.
+
+**Edge cache.** Public answers go through the Cache API (`edge-cache.js`), so
+most anonymous views never reach D1. Keys are built by the Worker under
+`/__edge/public/`, never from the request. `/api/version` is kept 30 seconds;
+`/api/dashboard` and each panel 10 minutes under a key that carries the
+version, so a bump is never answered from an older copy. Anything per person
+must never go through this cache. Webhook deliveries that move an admin panel
+bump the version too, which costs one D1 read per public panel per data centre.
+
+**Testing.** `npm run test:dashboard`, in the deploy workflow. It checks that no
+full or per-set row is ever served (including before the versions exist), that
+`/api/version` has no admin stamps, that admin panels and routes are 404s, the
+edge cache's keys and version bump, the Worker's bindings, and the public
+sidebar.
+
 ### Folded panels
 
 A panel in `PANELS` with `fold` instead of `fn` doesn't query D1 itself. The
@@ -660,9 +721,10 @@ cards print nothing rather than a zero.
 
 ### Access sets and panel versions
 
-The coming public dashboard (`dashboard.gtnh.workers.dev`, see the Developer
-Login Plan) shows each person only the repos they could see on GitHub. The
-webhook Worker's recompute prepares that data. Nothing serves it yet.
+The main dashboard (`dashboard.gtnh.workers.dev`, see **The main dashboard**)
+shows each person only the repos they could see on GitHub. The webhook Worker's
+recompute prepares that data. The `@public` rows are served; the per-set rows
+aren't yet.
 
 **Access sets.** Every tick, the recompute reads the Permissions object's
 `/entities` (org, teams and repos, without the change history). For each org
