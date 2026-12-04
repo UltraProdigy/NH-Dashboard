@@ -199,7 +199,7 @@ console.log("\nthe Worker's config\n");
   const code = toml.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
   check("named dashboard", /^name = "dashboard"$/m.test(code));
   check("no preview URLs", /^preview_urls = false$/m.test(code));
-  check("only /api/* runs the Worker", /^run_worker_first = \["\/api\/\*"\]$/m.test(code));
+  check("only /api/* and /auth/* run the Worker", /^run_worker_first = \["\/api\/\*", "\/auth\/\*"\]$/m.test(code));
   check("serves the same web/ pages", /^directory = "\.\.\/web"$/m.test(code));
   check("binds no Durable Object, service, queue or KV", !/durable_objects|services|queues|kv_namespaces|script_name/.test(code));
   check("names no key or secret", !/PRIVATE_KEY|ORG_MANAGER|_SECRET|ACCESS_AUD/.test(code));

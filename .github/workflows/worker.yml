@@ -74,6 +74,7 @@ jobs:
           npm run test:label-sync
           npm run test:app
           npm run test:dashboard
+          npm run test:login
           npm run test:csp
           npm run test:recompute
           npm run test:access-sets
@@ -134,3 +135,4 @@ jobs:
             echo "$path: $code"
             [ "$code" = 404 ] || exit 1
           done
+          curl -fsS "$base/api/whoami" | grep -q '"role":"public"' || { echo "whoami without a session isn't public"; exit 1; }

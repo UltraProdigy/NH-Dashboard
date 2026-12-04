@@ -1,6 +1,10 @@
 # The main dashboard: public, member and developer tiers on the same web/ pages.
-# Admins keep nh-dashboard-app behind Access. Nothing here can change the org, so
-# no GitHub App key, Permissions object or Org-Manager binding belongs in it.
+# Admins keep nh-dashboard-app behind Access. Nothing here can change the org or
+# read a private repo, so no GitHub App key, Permissions object or Org-Manager
+# binding belongs in it.
+#
+# Its one secret is GITHUB_OAUTH_CLIENT_SECRET, the sign-in OAuth App's:
+#   wrangler secret put GITHUB_OAUTH_CLIENT_SECRET -c wrangler.dashboard.toml
 name = "dashboard"
 main = "src/dashboard.js"
 compatibility_date = "2026-08-29"
@@ -16,10 +20,14 @@ database_id = "ed20adc3-f434-4f0a-8832-80862af30201"
 directory = "../web"
 binding = "ASSETS"
 not_found_handling = "404-page"
-run_worker_first = ["/api/*"]
+run_worker_first = ["/api/*", "/auth/*"]
 
 [observability]
 enabled = true
 
 [vars]
 GITHUB_ORG = "GTNewHorizons"
+# The sign-in OAuth App (owned by GTNewHorizons, no scopes, callback
+# https://dashboard.gtnh.workers.dev/auth/callback). Public. Empty: sign-in is off.
+GITHUB_OAUTH_CLIENT_ID = ""
+ADMIN_URL = "https://nh-dashboard-app.gtnh.workers.dev"

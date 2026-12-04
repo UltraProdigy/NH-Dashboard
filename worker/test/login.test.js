@@ -1,0 +1,371 @@
+/**
+ * The main dashboard's own sign-in: the OAuth round trip, sessions, sign-out,
+ * and tiers that follow member_access on every request.
+ *
+ *   node --experimental-sqlite worker/test/login.test.js
+ */
+
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { handleDashboardSite } from "../src/dashboard.js";
+import { resetAuth, sessionId } from "../src/auth.js";
+import { accessSets, storeAccess } from "../src/access-sets.js";
+import { ADMIN_PANELS, panelsFor } from "../../web/js/roles.js";
+
+let pass = 0, fail = 0;
+const check = (n, ok, d = "") => {
+  ok ? (pass++, console.log("  ok    " + n))
+     : (fail++, console.log("  FAIL  " + n + (d ? " — " + d : "")));
+};
+
+const ORIGIN = "https://dashboard.gtnh.workers.dev";
+const CID = "Ov23liTestClientId";
+const SECRET = "test-client-secret";
+const T0 = Date.parse("2026-12-04T12:00:00Z");
+const PRIVATE = "Secret-Repo";
+
+const db = new DatabaseSync(":memory:");
+db.exec(readFileSync(new URL("../schema.sql", import.meta.url), "utf8"));
+const d1 = {
+  prepare(sql) {
+    let params = [];
+    const api = {
+      bind(...p) { params = p; return api; },
+      async all() { return { results: db.prepare(sql).all(...params) }; },
+      async first() { return db.prepare(sql).get(...params) ?? null; },
+      async run() { return db.prepare(sql).run(...params); },
+    };
+    return api;
+  },
+};
+const put = db.prepare("INSERT OR REPLACE INTO panel_cache (name, json, computed_at) VALUES (?, ?, ?)");
+for (const name of panelsFor("public")) {
+  put.run(name, JSON.stringify({ panel: name, repos: [PRIVATE] }), "x");
+  put.run(`${name}@public`, JSON.stringify({ panel: name, view: "public" }), "x");
+}
+put.run("labelSync", JSON.stringify({ repos: [PRIVATE] }), "x");
+db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('version', '3')").run();
+const setReadAt = (iso) => {
+  db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('access_read_at', ?)").run(iso);
+  resetAuth();
+};
+
+const repo = (id, name, visibility, extra = {}) => ({ id, name, visibility, archived: false, collaborators: {}, ...extra });
+const snapshot = () => ({
+  org: {
+    login: "GTNewHorizons", base: "none", roles: {},
+    members: { boss: "owner", dev: "member", away: "member", plain: "member", Renamed: "member" },
+    ids: { boss: 1, dev: 2, away: 3, plain: 4, Renamed: 5 },
+  },
+  teams: {
+    10: { id: 10, slug: "developers", name: "Developers", parent: null, members: { dev: "member" }, repos: { 2: "write" } },
+    11: { id: 11, slug: "admin", name: "Admin", parent: null, members: { boss: "maintainer" }, repos: {} },
+    12: { id: 12, slug: "developers-on-hiatus", name: "Developers on Hiatus", parent: null, members: { away: "member" }, repos: { 2: "read" } },
+  },
+  repos: { 1: repo(1, "Public-Repo", "public"), 2: repo(2, PRIVATE, "private", { collaborators: { outsider: "read" } }) },
+});
+let hash = null;
+async function sync(snap) {
+  hash = (await storeAccess(d1, await accessSets(snap), hash)).hash;
+}
+
+// GitHub as the sign-in sees it. A code names the account it signs in as.
+const ACCOUNTS = {
+  "code-dev": { id: 2, login: "dev" }, "code-boss": { id: 1, login: "boss" }, "code-away": { id: 3, login: "away" },
+  "code-plain": { id: 4, login: "plain" }, "code-outsider": { id: 900, login: "outsider" },
+  "code-stranger": { id: 901, login: "nobody-here" }, "code-reused": { id: 902, login: "dev" },
+  "code-newname": { id: 5, login: "brand-new-name" },
+};
+const calls = [];
+const revoked = [];
+const issued = new Map();
+let gitHubDown = null;
+async function fakeFetch(input, init = {}) {
+  const url = typeof input === "string" ? input : input.url;
+  const method = init.method ?? "GET";
+  calls.push({ url, method, init });
+  if (url === "https://github.com/login/oauth/access_token" && method === "POST") {
+    if (gitHubDown === "token") return Response.json({ error: "bad_verification_code" });
+    const body = JSON.parse(init.body);
+    const token = `gho_${body.code}_${body.code_verifier.slice(0, 6)}`;
+    issued.set(token, body.code);
+    return Response.json({ access_token: token, token_type: "bearer", scope: "" });
+  }
+  if (url === "https://api.github.com/user") {
+    if (gitHubDown === "user") return new Response("boom", { status: 502 });
+    const code = issued.get(init.headers.authorization.replace("Bearer ", ""));
+    return Response.json({ ...ACCOUNTS[code], email: "someone@example.com", name: "Some One" });
+  }
+  if (url === `https://api.github.com/applications/${CID}/token` && method === "DELETE") {
+    revoked.push(JSON.parse(init.body).access_token);
+    return new Response(null, { status: 204 });
+  }
+  return new Response("unexpected", { status: 599 });
+}
+
+const ENV = {
+  GITHUB_ORG: "GTNewHorizons", DB: d1, GITHUB_OAUTH_CLIENT_ID: CID, GITHUB_OAUTH_CLIENT_SECRET: SECRET,
+  ADMIN_URL: "https://nh-dashboard-app.gtnh.workers.dev",
+  ASSETS: { fetch: async () => new Response("asset") },
+};
+const pending = [];
+const ctx = { waitUntil: (p) => pending.push(p) };
+let now = T0;
+async function call(path, { method = "GET", cookie, origin, env = ENV } = {}) {
+  const headers = {};
+  if (cookie) headers.cookie = cookie;
+  if (origin) headers.origin = origin;
+  const res = await handleDashboardSite(new Request(`${ORIGIN}${path}`, { method, headers, redirect: "manual" }), env, ctx, { now, fetchImpl: fakeFetch });
+  await Promise.all(pending.splice(0));
+  const text = await res.text();
+  let body = null;
+  try { body = JSON.parse(text); } catch {}
+  return { status: res.status, headers: res.headers, body, text, cookies: res.headers.getSetCookie() };
+}
+const cookieOf = (r, name) => r.cookies.find((c) => c.startsWith(`${name}=`));
+const valueOf = (c) => c?.split(";")[0].split("=").slice(1).join("=");
+const sessions = () => db.prepare("SELECT * FROM sessions ORDER BY created_at").all();
+const b64url = (bytes) => Buffer.from(bytes).toString("base64url");
+const sha = async (t) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)));
+
+async function startSignIn() {
+  const r = await call("/auth/login");
+  const signin = valueOf(cookieOf(r, "__Host-signin"));
+  return { r, signin, state: new URL(r.headers.get("location")).searchParams.get("state") };
+}
+async function signIn(code) {
+  const { signin, state } = await startSignIn();
+  const r = await call(`/auth/callback?code=${code}&state=${state}`, { cookie: `__Host-signin=${signin}` });
+  const session = valueOf(cookieOf(r, "__Host-session"));
+  return { r, session, cookie: session ? `__Host-session=${session}` : null };
+}
+
+await sync(snapshot());
+setReadAt(new Date(T0 - 3600_000).toISOString());
+
+console.log("\nstarting a sign-in\n");
+{
+  const { r, signin, state } = await startSignIn();
+  const to = new URL(r.headers.get("location"));
+  const p = to.searchParams;
+  check("sends the browser to GitHub's authorize page", r.status === 302 && to.origin + to.pathname === "https://github.com/login/oauth/authorize");
+  check("asks for no scopes at all", !p.has("scope"));
+  check("names this app and its callback", p.get("client_id") === CID && p.get("redirect_uri") === `${ORIGIN}/auth/callback`);
+  check("a random state, and PKCE with S256", /^[A-Za-z0-9_-]{43}$/.test(state) && p.get("code_challenge_method") === "S256");
+  const [savedState, verifier] = signin.split(".");
+  check("the cookie holds the state and the verifier the challenge was made from",
+    savedState === state && p.get("code_challenge") === b64url(await sha(verifier)));
+  const c = cookieOf(r, "__Host-signin");
+  check("that cookie is __Host-, HttpOnly, Secure, Lax, ten minutes, no Domain",
+    /; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=600$/.test(c) && !/domain/i.test(c), c);
+  const again = await startSignIn();
+  check("every sign-in gets a new state", again.state !== state);
+  check("nothing is written to D1 to start one", sessions().length === 0);
+  const off = await call("/auth/login", { env: { ...ENV, GITHUB_OAUTH_CLIENT_SECRET: undefined } });
+  check("without the OAuth secret, sign-in is off", off.headers.get("location") === "/?signin=unavailable" && !cookieOf(off, "__Host-signin"));
+  check("/auth/login is GET only", (await call("/auth/login", { method: "POST" })).status === 405);
+  check("other /auth/ paths are 404s", (await call("/auth/admin")).status === 404 && (await call("/auth/")).status === 404);
+}
+
+console.log("\nthe callback refuses\n");
+{
+  const { signin, state } = await startSignIn();
+  calls.length = 0;
+  const other = await startSignIn();
+  calls.length = 0;
+  let r = await call(`/auth/callback?code=code-dev&state=${other.state}`, { cookie: `__Host-signin=${signin}` });
+  check("a state that doesn't match the cookie", r.headers.get("location") === "/?signin=failed" && calls.length === 0 && sessions().length === 0);
+  check("and clears the sign-in cookie", /^__Host-signin=; .*Max-Age=0$/.test(cookieOf(r, "__Host-signin") ?? ""));
+  r = await call(`/auth/callback?code=code-dev&state=${state}`);
+  check("no sign-in cookie at all", r.headers.get("location") === "/?signin=failed" && calls.length === 0);
+  r = await call(`/auth/callback?code=code-dev&state=${state}`, { cookie: `__Host-signin=${signin}.extra` });
+  check("a cookie with extra parts", r.headers.get("location") === "/?signin=failed" && calls.length === 0);
+  r = await call(`/auth/callback?code=code-dev`, { cookie: `__Host-signin=${signin}` });
+  check("no state in the callback", r.headers.get("location") === "/?signin=failed" && calls.length === 0);
+  r = await call(`/auth/callback?error=access_denied&state=${state}`, { cookie: `__Host-signin=${signin}` });
+  check("someone who said no on GitHub", r.headers.get("location") === "/?signin=cancelled" && calls.length === 0);
+  gitHubDown = "token";
+  r = await call(`/auth/callback?code=code-dev&state=${state}`, { cookie: `__Host-signin=${signin}` });
+  check("a code GitHub won't exchange", r.headers.get("location") === "/?signin=failed" && sessions().length === 0);
+  gitHubDown = "user";
+  revoked.length = 0;
+  r = await call(`/auth/callback?code=code-dev&state=${state}`, { cookie: `__Host-signin=${signin}` });
+  check("GitHub failing to say who it is, and the token is still revoked", r.headers.get("location") === "/?signin=failed" && sessions().length === 0 && revoked.length === 1);
+  gitHubDown = null;
+  check("a POST to the callback", (await call("/auth/callback", { method: "POST" })).status === 405);
+}
+
+console.log("\nsigning in\n");
+let dev;
+{
+  calls.length = 0;
+  revoked.length = 0;
+  const { signin, state } = await startSignIn();
+  const r = await call(`/auth/callback?code=code-dev&state=${state}`, { cookie: `__Host-signin=${signin}` });
+  const exchange = calls.find((c) => c.url.endsWith("/login/oauth/access_token"));
+  const body = JSON.parse(exchange.init.body);
+  check("the code is exchanged with the PKCE verifier and the client secret",
+    body.code === "code-dev" && body.code_verifier === signin.split(".")[1] && body.client_secret === SECRET && body.redirect_uri === `${ORIGIN}/auth/callback`);
+  const token = `gho_code-dev_${signin.split(".")[1].slice(0, 6)}`;
+  check("GitHub's token is revoked once /user has answered", revoked.length === 1 && revoked[0] === token);
+  check("and nothing else is asked of GitHub", calls.length === 3, calls.map((c) => c.url).join(" "));
+  const c = cookieOf(r, "__Host-session");
+  dev = `__Host-session=${valueOf(c)}`;
+  check("back to the dashboard with a session cookie", r.status === 302 && r.headers.get("location") === "/" && Boolean(c));
+  check("the session cookie is __Host-, HttpOnly, Secure, Lax, seven days, no Domain",
+    /^__Host-session=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=604800$/.test(c) && !/domain/i.test(c), c);
+  check("the sign-in cookie is cleared", /Max-Age=0$/.test(cookieOf(r, "__Host-signin") ?? ""));
+  const rows = sessions();
+  check("one session row, for the GitHub user id and login", rows.length === 1 && rows[0].user_id === 2 && rows[0].login === "dev");
+  check("D1 keeps the cookie's SHA-256, not the cookie", rows[0].id === (await sessionId(valueOf(c))) && rows[0].id !== valueOf(c));
+  const dump = JSON.stringify(db.prepare("SELECT * FROM sessions").all()) + JSON.stringify(db.prepare("SELECT * FROM member_access").all());
+  check("no GitHub token, cookie token or email anywhere in D1", !dump.includes(token) && !dump.includes(valueOf(c)) && !dump.includes("example.com"));
+  check("seven days from now", Date.parse(rows[0].expires_at) - T0 === 7 * 24 * 3600_000);
+  check("redirects carry no-store and no referrer", r.headers.get("cache-control") === "private, no-store" && r.headers.get("referrer-policy") === "no-referrer");
+
+  const w = await call("/api/whoami", { cookie: dev });
+  check("whoami: developer, scoped, with the login", w.body?.role === "developer" && w.body.scoped === true && w.body.login === "dev" && w.body.signedIn === true && !("adminUrl" in w.body), JSON.stringify(w.body));
+}
+
+console.log("\nwho gets which tier\n");
+{
+  const away = await signIn("code-away");
+  const w = await call("/api/whoami", { cookie: away.cookie });
+  check("a Developers on Hiatus member gets the member tier", w.body?.role === "member" && w.body.login === "away", JSON.stringify(w.body));
+  const plain = await signIn("code-plain");
+  check("an org member on no team gets the member tier", (await call("/api/whoami", { cookie: plain.cookie })).body?.role === "member");
+  const boss = await signIn("code-boss");
+  const b = await call("/api/whoami", { cookie: boss.cookie });
+  check("an admin gets the developer tier and a link to the admin Worker", b.body?.role === "developer" && b.body.adminUrl === ENV.ADMIN_URL, JSON.stringify(b.body));
+
+  const before = sessions().length;
+  revoked.length = 0;
+  for (const code of ["code-stranger", "code-outsider"]) {
+    const r = await signIn(code);
+    check(`${code === "code-outsider" ? "an outside collaborator on a private repo" : "someone not in the org"} gets no session`,
+      r.r.headers.get("location") === "/?signin=not-member" && !r.session && sessions().length === before);
+  }
+  check("their GitHub tokens are revoked too", revoked.length === 2);
+  const reused = await signIn("code-reused");
+  check("a different account using a member's login gets nothing", reused.r.headers.get("location") === "/?signin=not-member" && !reused.session);
+  const renamed = await signIn("code-newname");
+  const rn = await call("/api/whoami", { cookie: renamed.cookie });
+  check("a member whose login changed still signs in, by user id", rn.body?.role === "member" && rn.body.login === "brand-new-name");
+}
+
+console.log("\nwhat a signed-in tier reads\n");
+{
+  const store = new Map();
+  globalThis.caches = { default: {
+    async match(req) { return store.get(req.url)?.clone(); },
+    async put(req, res) { store.set(req.url, res.clone()); },
+  } };
+  const r = await call("/api/dashboard", { cookie: dev });
+  check("a developer gets the public versions for now", r.status === 200 && panelsFor("public").every((n) => r.body.panels[n]?.data?.view === "public") && !r.text.includes(PRIVATE));
+  const p = await call("/api/panel/analytics", { cookie: dev });
+  check("and per panel", p.body?.view === "public" && p.headers.get("cache-control") === "private, no-store");
+  check("nothing a signed-in member reads goes through the edge cache", [...store.keys()].every((k) => k.endsWith("/public/version")) && !p.headers.has("x-edge-cache"), [...store.keys()].join(" "));
+  for (const name of ADMIN_PANELS) {
+    const a = await call(`/api/panel/${name}`, { cookie: dev });
+    check(`${name} is still a 404 for a developer`, a.status === 404 && !a.text.includes(PRIVATE));
+  }
+  check("search is still a 404 for a developer", (await call("/api/search?q=x", { cookie: dev })).status === 404);
+  const anon = await call("/api/panel/analytics");
+  check("the public tier still uses the edge cache", anon.headers.get("x-edge-cache") === "miss" && [...store.keys()].some((k) => k.endsWith("/public/panel/analytics/v3")));
+  globalThis.caches = undefined;
+}
+
+console.log("\nsessions that don't count\n");
+{
+  const forged = `__Host-session=${"A".repeat(43)}`;
+  const f = await call("/api/whoami", { cookie: forged });
+  check("an unknown token is public, and its cookie is cleared", f.body?.role === "public" && f.body.signedIn === false && /^__Host-session=; .*Max-Age=0$/.test(cookieOf(f, "__Host-session") ?? ""));
+  const junk = await call("/api/whoami", { cookie: "__Host-session=not a token; other=1" });
+  check("a malformed one too", junk.body?.role === "public" && Boolean(cookieOf(junk, "__Host-session")));
+  check("no cookie is public, with nothing to clear", (await call("/api/whoami")).cookies.length === 0);
+  const id = sessions().find((s) => s.user_id === 2).id;
+  db.prepare("UPDATE sessions SET expires_at = ? WHERE id = ?").run(new Date(T0 - 1).toISOString(), id);
+  const e = await call("/api/whoami", { cookie: dev });
+  check("an expired session is public, and its cookie is cleared", e.body?.role === "public" && e.body.login === null && Boolean(cookieOf(e, "__Host-session")));
+  const ep = await call("/api/dashboard", { cookie: dev });
+  check("and reads only the public versions", ep.status === 200 && !ep.text.includes(PRIVATE));
+  db.prepare("UPDATE sessions SET expires_at = ? WHERE id = ?").run(new Date(T0 + 86400_000).toISOString(), id);
+}
+
+console.log("\nthe re-check\n");
+{
+  check("the developer is a developer", (await call("/api/whoami", { cookie: dev })).body?.role === "developer");
+  const dropped = snapshot();
+  dropped.teams[10].members = {};
+  dropped.teams[12].members.dev = "member";
+  await sync(dropped);
+  const d = await call("/api/whoami", { cookie: dev });
+  check("moved to hiatus: the member tier on the next request, no new sign-in", d.body?.role === "member" && d.body.login === "dev", JSON.stringify(d.body));
+
+  const left = snapshot();
+  delete left.org.members.dev;
+  delete left.org.ids.dev;
+  delete left.teams[10].members.dev;
+  await sync(left);
+  const g = await call("/api/whoami", { cookie: dev });
+  check("left the org: public on the next request, signed in, with a note", g.body?.role === "public" && g.body.signedIn === true && g.body.note === "not-member", JSON.stringify(g.body));
+  const gd = await call("/api/dashboard", { cookie: dev });
+  check("an ex-member reads the public versions", gd.status === 200 && !gd.text.includes(PRIVATE));
+  const back = await signIn("code-dev");
+  check("and can't sign in again", back.r.headers.get("location") === "/?signin=not-member");
+  await sync(snapshot());
+  check("rejoining restores the tier on the same session", (await call("/api/whoami", { cookie: dev })).body?.role === "developer");
+
+  const noIds = snapshot();
+  delete noIds.org.ids;
+  await sync(noIds);
+  check("a snapshot without user ids signs no one in", (await call("/api/whoami", { cookie: dev })).body?.role === "public");
+  await sync(snapshot());
+
+  now = T0;
+  setReadAt(new Date(T0 - 25 * 3600_000).toISOString());
+  const s = await call("/api/whoami", { cookie: dev });
+  check("GitHub not read for over a day: public for everyone signed in", s.body?.role === "public" && s.body.note === "unavailable", JSON.stringify(s.body));
+  const late = await signIn("code-plain");
+  check("and nobody can sign in", late.r.headers.get("location") === "/?signin=unavailable" && !late.session);
+  setReadAt("");
+  check("no stamp at all counts as stale", (await call("/api/whoami", { cookie: dev })).body?.role === "public");
+  setReadAt(new Date(T0 - 23 * 3600_000).toISOString());
+  check("a read under a day old counts", (await call("/api/whoami", { cookie: dev })).body?.role === "developer");
+}
+
+console.log("\nsigning out\n");
+{
+  const plainRows = () => sessions().filter((s) => s.user_id === 4).length;
+  const { cookie } = await signIn("code-plain");
+  const n = plainRows();
+  check("GET /auth/logout is refused", (await call("/auth/logout", { cookie })).status === 405 && plainRows() === n);
+  let r = await call("/auth/logout", { method: "POST", cookie });
+  check("a POST without an Origin is refused", r.status === 403 && plainRows() === n);
+  r = await call("/auth/logout", { method: "POST", cookie, origin: "https://nh-dashboard-app.gtnh.workers.dev" });
+  check("so is one from a sibling Worker", r.status === 403 && plainRows() === n);
+  r = await call("/auth/logout", { method: "POST", cookie, origin: ORIGIN });
+  check("from the dashboard itself it deletes the row and clears the cookie",
+    r.status === 303 && r.headers.get("location") === "/" && plainRows() === n - 1 && /^__Host-session=; .*Max-Age=0$/.test(cookieOf(r, "__Host-session") ?? ""));
+  check("the old cookie is public afterwards", (await call("/api/whoami", { cookie })).body?.role === "public");
+}
+
+console.log("\nhousekeeping\n");
+{
+  const first = await signIn("code-plain");
+  const again = await signIn("code-plain");
+  const ids = sessions().filter((s) => s.user_id === 4).map((s) => s.id);
+  check("a new session gets a new token", first.session !== again.session && ids.includes(await sessionId(again.session)));
+  const { signin, state } = await startSignIn();
+  const swap = await call(`/auth/callback?code=code-plain&state=${state}`, { cookie: `__Host-signin=${signin}; ${again.cookie}` });
+  const oldId = await sessionId(again.session);
+  check("signing in over a session deletes the old one", !sessions().some((s) => s.id === oldId) && (await call("/api/whoami", { cookie: again.cookie })).body?.role === "public" && Boolean(cookieOf(swap, "__Host-session")));
+  for (let i = 0; i < 7; i++) { now += 1000; await signIn("code-plain"); }
+  check("at most five sessions per person, the newest kept", sessions().filter((s) => s.user_id === 4).length === 5);
+  db.prepare("INSERT INTO sessions (id, user_id, login, created_at, expires_at) VALUES ('old', 3, 'away', ?, ?)").run(new Date(T0 - 9e8).toISOString(), new Date(T0 - 1000).toISOString());
+  await signIn("code-boss");
+  check("expired sessions are swept at the next sign-in", !sessions().some((s) => s.id === "old"));
+}
+
+console.log(`\n${pass} passed, ${fail} failed\n`);
+process.exit(fail ? 1 : 0);
