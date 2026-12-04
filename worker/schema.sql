@@ -521,5 +521,20 @@ CREATE TABLE IF NOT EXISTS access_sets (
 
 CREATE TABLE IF NOT EXISTS member_access (
   login             TEXT PRIMARY KEY COLLATE NOCASE,
-  set_key           TEXT NOT NULL
+  set_key           TEXT NOT NULL,
+  user_id           INTEGER,
+  tier              TEXT
 );
+CREATE INDEX IF NOT EXISTS member_access_user ON member_access (user_id);
+
+-- The main dashboard's sign-ins. `id` is the SHA-256 of the cookie's token;
+-- the token itself is never stored.
+CREATE TABLE IF NOT EXISTS sessions (
+  id                TEXT PRIMARY KEY,
+  user_id           INTEGER NOT NULL,
+  login             TEXT NOT NULL,
+  created_at        TEXT NOT NULL,
+  expires_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id, created_at);
+CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions (expires_at);

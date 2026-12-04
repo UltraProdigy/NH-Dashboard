@@ -30,7 +30,7 @@ import { byLabel } from "./panels/by-label.js";
 import { labelSync } from "./panels/label-sync.js";
 import { needsRelease } from "./panels/releases.js";
 import { ciHealth, pruneWorkflowRuns } from "./panels/ci-health.js";
-import { accessSets, pruneVersions, readSnapshot, storeAccess } from "./access-sets.js";
+import { accessSets, pruneVersions, readSnapshot, storeAccess, tierTeams } from "./access-sets.js";
 import { scopedDb } from "./scope.js";
 import { loadRows } from "./rows.js";
 import { forget } from "./folds/derive.js";
@@ -416,14 +416,16 @@ export async function recompute(env, { force = false } = {}) {
   const at = new Date(now).toISOString();
 
   const { results: stamps } = await env.DB.prepare(
-    "SELECT key, value FROM meta WHERE key LIKE 'wrote:%' OR key IN ('checked_at', 'access_hash')",
+    "SELECT key, value FROM meta WHERE key LIKE 'wrote:%' OR key IN ('checked_at', 'access_hash', 'access_read_at')",
   ).all();
   const wrote = {};
   let checkedAt = null;
   let accessHash = null;
+  let accessReadAt = null;
   for (const { key, value } of stamps) {
     if (key === "checked_at") checkedAt = value;
     else if (key === "access_hash") accessHash = value;
+    else if (key === "access_read_at") accessReadAt = value;
     else wrote[key.slice("wrote:".length)] = value;
   }
 
@@ -460,12 +462,20 @@ export async function recompute(env, { force = false } = {}) {
   if (read.problem) accessResult = { skipped: read.problem };
   else {
     try {
-      access = await accessSets(read.snap);
+      access = await accessSets(read.snap, tierTeams(env));
       const stored = await storeAccess(env.DB, access, accessHash);
       accessResult = { sets: access.sets.size, members: access.members.size, changed: stored.changed };
       if (stored.changed) {
         accessResult.writes = stored.writes;
         accessResult.pruned = await pruneVersions(env.DB);
+      }
+      // When GitHub was last read for the tables above. The main dashboard
+      // signs nobody in on a read older than a day.
+      const readAt = read.snap.readAt;
+      if (typeof readAt === "string" && readAt !== accessReadAt) {
+        await env.DB.prepare(
+          "INSERT INTO meta (key, value) VALUES ('access_read_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        ).bind(readAt).run();
       }
     } catch (err) {
       access = null;

@@ -89,7 +89,7 @@ async function unit() {
   const first = await storeAccess(DB, access, null);
   const all = (t) => db.prepare(`SELECT * FROM ${t} ORDER BY 1`).all().map((r) => Object.values(r).join("="));
   check("the first store writes every set and member", first.changed && first.writes === access.sets.size + access.members.size, JSON.stringify(first));
-  check("members point at their set", all("member_access").includes(`ann=${access.members.get("ann")}`));
+  check("members point at their set", all("member_access").includes(`ann=${access.members.get("ann")}==developer`), all("member_access").join(" "));
   check("the public set is stored too", all("access_sets").includes(`${PUBLIC}=[]`));
   reads = 0;
   const again = await storeAccess(DB, access, first.hash);
@@ -102,12 +102,56 @@ async function unit() {
   const next = await accessSets(moved);
   const stored = await storeAccess(DB, next, first.hash);
   check("a change writes only what moved", stored.changed && stored.writes === 4, JSON.stringify(stored));
-  check("bob moved to ann's set", all("member_access").includes(`bob=${next.members.get("ann")}`));
+  check("bob moved to ann's set", all("member_access").includes(`bob=${next.members.get("ann")}==developer`));
   check("dee is gone, and so are the sets nobody has", !all("member_access").some((r) => r.startsWith("dee=")) && all("access_sets").length === next.sets.size, all("access_sets").join(" "));
 
-  const renamed = { ...next, members: new Map([...next.members].map(([l, k]) => [l === "ann" ? "Ann" : l, k])) };
-  await storeAccess(DB, renamed, stored.hash);
-  check("a login that changes case is updated, not deleted", all("member_access").filter((r) => /^ann=/i.test(r)).join() === `Ann=${next.members.get("ann")}`, all("member_access").join(" "));
+  const caseOf = (m) => new Map([...m].map(([l, v]) => [l === "ann" ? "Ann" : l, v]));
+  const renamed = { ...next, members: caseOf(next.members), people: caseOf(next.people) };
+  const afterRename = await storeAccess(DB, renamed, stored.hash);
+  check("a login that changes case is updated, not deleted", all("member_access").filter((r) => /^ann=/i.test(r)).join() === `Ann=${next.members.get("ann")}==developer`, all("member_access").join(" "));
+
+  console.log("\ntiers and user ids\n");
+  const tiered = smallSnapshot();
+  tiered.org.members = { ...tiered.org.members, hal: "member", ivy: "member" };
+  tiered.org.ids = { boss: 1, ann: 2, bob: 3, cid: 4, dee: 5, hal: 8 };
+  tiered.teams[20] = { id: 20, slug: "Admin", name: "Admin", parent: null, members: { boss: "maintainer" }, repos: {} };
+  tiered.teams[30] = { id: 30, slug: "developers-on-hiatus", name: "Developers on Hiatus", parent: null, members: { cid: "member", hal: "member" }, repos: {} };
+  tiered.teams[11].members.hal = "member";
+  const t = await accessSets(tiered);
+  const tierOf = (l) => t.people.get(l)?.tier;
+  check("the admin team makes an admin, whatever the slug's case", tierOf("boss") === "admin");
+  check("Developers makes a developer", tierOf("ann") === "developer" && tierOf("bob") === "developer");
+  check("so does a team under Developers", tierOf("dee") === "developer");
+  check("Developers on Hiatus gets the member tier", tierOf("cid") === "member");
+  check("hiatus wins over a team under Developers", tierOf("hal") === "member");
+  check("a member on no team is a member", tierOf("ivy") === "member");
+  check("outside collaborators get no tier at all", !t.people.has("eve"));
+  check("user ids come from the snapshot, null where it has none", t.people.get("ann").id === 2 && t.people.get("ivy").id === null);
+  check("tiers don't change the access sets", t.members.get("ann") === access.members.get("ann"));
+  const renamedTeams = await accessSets(tiered, { admin: "nope", developers: "nope", hiatus: "nope" });
+  check("teams missing from the snapshot grant nothing", [...renamedTeams.people.values()].every((p) => p.tier === "member"));
+  check("an old snapshot without ids signs nobody in by id", [...(await accessSets(smallSnapshot())).people.values()].every((p) => p.id === null));
+
+  const tdb = schemaDb();
+  const T = { prepare: (sql) => d1(tdb).prepare(sql) };
+  const row = (login) => tdb.prepare("SELECT user_id, tier FROM member_access WHERE login = ?").get(login);
+  const s1 = await storeAccess(T, t, null);
+  check("the store keeps each member's user id and tier", row("ann").user_id === 2 && row("ann").tier === "developer" && row("boss").tier === "admin" && row("ivy").user_id === null);
+  tiered.teams[30].members.bob = "member";
+  const dropped = await accessSets(tiered);
+  const s2 = await storeAccess(T, dropped, s1.hash);
+  check("a tier drop alone is a change, and rewrites only that member", s2.changed && s2.writes === 1 && row("bob").tier === "member" && dropped.members.get("bob") === t.members.get("bob"), JSON.stringify(s2));
+  check("afterRename stays one write", afterRename.writes === 1, JSON.stringify(afterRename));
+
+  console.log("\nwhen GitHub was read\n");
+  const rdb = schemaDb();
+  const readAt = () => rdb.prepare("SELECT value FROM meta WHERE key = 'access_read_at'").get()?.value;
+  await recompute({ DB: d1(rdb), PERMISSIONS: stub({ ...tiered, readAt: "2026-12-04T05:00:00.000Z" }) });
+  check("the recompute stamps when the snapshot behind the tables was read", readAt() === "2026-12-04T05:00:00.000Z", readAt());
+  await recompute({ DB: d1(rdb), PERMISSIONS: stub(() => new Response("down", { status: 503 })) });
+  check("a failed read leaves the stamp alone", readAt() === "2026-12-04T05:00:00.000Z");
+  await recompute({ DB: d1(rdb), PERMISSIONS: stub({ ...tiered, readAt: "2026-12-04T05:10:00.000Z" }) });
+  check("a newer read moves it", readAt() === "2026-12-04T05:10:00.000Z");
 }
 
 // A private repo's name as it can appear in a panel: a whole value or key, an

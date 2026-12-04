@@ -61,3 +61,7 @@ crons = ["*/10 * * * *"]
 GITHUB_ORG = "GTNewHorizons"
 # NH-Dashbot. Public: it is in the App's own URL. GH_APP_PRIVATE_KEY is the secret.
 GH_APP_ID = "4745300"
+# The main dashboard's tiers come from these teams, by slug (see access-sets.js).
+ADMIN_TEAM = "admin"
+DEVELOPERS_TEAM = "developers"
+HIATUS_TEAM = "developers-on-hiatus"

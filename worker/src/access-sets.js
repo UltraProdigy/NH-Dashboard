@@ -32,14 +32,63 @@ export async function readSnapshot(env) {
 
 const isPublic = (repo) => repo.visibility === "public";
 
+export const TIERS = ["admin", "developer", "member"];
+
+export const tierTeams = (env = {}) => ({
+  admin: env.ADMIN_TEAM || "admin",
+  developers: env.DEVELOPERS_TEAM || "developers",
+  hiatus: env.HIATUS_TEAM || "developers-on-hiatus",
+});
+
+// Everyone on a team or on any team under it, as GitHub counts membership.
+function onTeam(snap, slug) {
+  const teams = Object.values(snap.teams ?? {});
+  const root = teams.find((t) => typeof t.slug === "string" && t.slug.toLowerCase() === slug.toLowerCase());
+  const out = new Set();
+  if (!root) return out;
+  const under = new Set([String(root.id)]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const t of teams) {
+      if (t.parent != null && under.has(String(t.parent)) && !under.has(String(t.id))) {
+        under.add(String(t.id));
+        grew = true;
+      }
+    }
+  }
+  for (const t of teams) if (under.has(String(t.id))) for (const login of Object.keys(t.members ?? {})) out.add(login.toLowerCase());
+  return out;
+}
+
+/**
+ * Admin on the admin team, then member for anyone on hiatus (even if still
+ * under Developers), then developer under Developers, otherwise member. A team
+ * missing from the snapshot grants nothing.
+ */
+export function tiersOf(snap, teams = tierTeams()) {
+  const admin = onTeam(snap, teams.admin);
+  const hiatus = onTeam(snap, teams.hiatus);
+  const developers = onTeam(snap, teams.developers);
+  return (login) => {
+    const l = login.toLowerCase();
+    if (admin.has(l)) return "admin";
+    if (hiatus.has(l)) return "member";
+    return developers.has(l) ? "developer" : "member";
+  };
+}
+
 /**
  * `publicRepos`: every repo anyone may see. `sets`: key → sorted private repo
- * names. `members`: login → key. Outside collaborators aren't members, so they
- * get the public tier whatever they can see. Archived repos count, since their
- * data is still in the panels.
+ * names. `members`: login → key. `people`: login → { id, tier }, `id` being the
+ * GitHub user id the main dashboard signs people in by (null if the snapshot
+ * has none). Outside collaborators aren't members, so they get the public tier
+ * whatever they can see. Archived repos count, since their data is still in
+ * the panels.
  */
-export async function accessSets(snap) {
+export async function accessSets(snap, teams = tierTeams()) {
   const idx = indexSnapshot(snap);
+  const tierOf = tiersOf(snap, teams);
+  const people = new Map();
   const publicRepos = Object.values(snap.repos).filter(isPublic).map((r) => r.name).sort();
   const sets = new Map([[PUBLIC, []]]);
   const keyOf = new Map([["[]", PUBLIC]]);
@@ -59,8 +108,10 @@ export async function accessSets(snap) {
       sets.set(key, repos);
     }
     members.set(login, key);
+    const id = snap.org.ids?.[login];
+    people.set(login, { id: Number.isInteger(id) ? id : null, tier: tierOf(login) });
   }
-  return { publicRepos, sets, members };
+  return { publicRepos, sets, members, people };
 }
 
 /**
@@ -69,7 +120,8 @@ export async function accessSets(snap) {
  * unchanged tick costs no reads.
  */
 export async function storeAccess(DB, access, storedHash) {
-  const hash = await hashOf(JSON.stringify([[...access.sets], [...access.members]]));
+  const people = access.people ?? new Map();
+  const hash = await hashOf(JSON.stringify([[...access.sets], [...access.members], [...people]]));
   if (hash === storedHash) return { changed: false, hash };
 
   const sets = new Map(
@@ -77,7 +129,7 @@ export async function storeAccess(DB, access, storedHash) {
   );
   // Logins are matched without case, as GitHub and the table do.
   const members = new Map(
-    (await DB.prepare("SELECT login, set_key FROM member_access").all()).results.map((r) => [r.login.toLowerCase(), r]),
+    (await DB.prepare("SELECT login, set_key, user_id, tier FROM member_access").all()).results.map((r) => [r.login.toLowerCase(), r]),
   );
   const current = new Set([...access.members.keys()].map((l) => l.toLowerCase()));
   let writes = 0;
@@ -100,11 +152,15 @@ export async function storeAccess(DB, access, storedHash) {
   }
   for (const [login, key] of access.members) {
     const row = members.get(login.toLowerCase());
-    if (row?.login !== login || row.set_key !== key) {
+    const { id = null, tier = null } = people.get(login) ?? {};
+    if (row?.login !== login || row.set_key !== key || (row.user_id ?? null) !== id || (row.tier ?? null) !== tier) {
       await run(
-        "INSERT INTO member_access (login, set_key) VALUES (?, ?) ON CONFLICT (login) DO UPDATE SET login = excluded.login, set_key = excluded.set_key",
+        `INSERT INTO member_access (login, set_key, user_id, tier) VALUES (?, ?, ?, ?)
+         ON CONFLICT (login) DO UPDATE SET login = excluded.login, set_key = excluded.set_key, user_id = excluded.user_id, tier = excluded.tier`,
         login,
         key,
+        id,
+        tier,
       );
     }
   }
