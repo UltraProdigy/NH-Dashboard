@@ -247,14 +247,16 @@ const pageBySlug = (seg) =>
   null;
 
 const SECTIONS = { public: [ANALYTICS], member: [ANALYTICS, QUERIES], developer: [ANALYTICS, QUERIES] };
+// The main Worker, until its member queries exist.
+const SCOPED_SECTIONS = { public: [ANALYTICS], member: [ANALYTICS], developer: [ANALYTICS] };
 
 /**
  * Drops the pages a tier can't open, and the cards whose panel it can't read
  * (`keep`). Display only; the Worker refuses the data either way. An unknown
- * tier gets the public pages.
+ * tier gets the public pages. `scoped` is the main Worker.
  */
-function restrictTo(tier, keep = () => true) {
-  const open = SECTIONS[tier] ?? SECTIONS.public;
+function restrictTo(tier, keep = () => true, { scoped = false } = {}) {
+  const open = (scoped ? SCOPED_SECTIONS : SECTIONS)[tier] ?? SECTIONS.public;
   for (let i = PAGES.length - 1; i >= 0; i--) {
     const page = PAGES[i];
     if (!open.includes(page.section)) {

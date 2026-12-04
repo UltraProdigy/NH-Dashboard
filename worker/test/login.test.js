@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { handleDashboardSite } from "../src/dashboard.js";
 import { resetAuth, sessionId } from "../src/auth.js";
 import { accessSets, storeAccess } from "../src/access-sets.js";
-import { ADMIN_PANELS, panelsFor } from "../../web/js/roles.js";
+import { ADMIN_PANELS, LIVE_PANELS, panelsFor } from "../../web/js/roles.js";
 
 let pass = 0, fail = 0;
 const check = (n, ok, d = "") => {
@@ -365,6 +365,15 @@ console.log("\nhousekeeping\n");
   db.prepare("INSERT INTO sessions (id, user_id, login, created_at, expires_at) VALUES ('old', 3, 'away', ?, ?)").run(new Date(T0 - 9e8).toISOString(), new Date(T0 - 1000).toISOString());
   await signIn("code-boss");
   check("expired sessions are swept at the next sign-in", !sessions().some((s) => s.id === "old"));
+}
+
+console.log("\nthe sidebar for signed-in tiers\n");
+{
+  const { PAGES, restrictTo } = await import("../../web/js/pages.js");
+  const { MODULES } = await import("../../web/js/modules/index.js");
+  const panels = panelsFor("developer", { scoped: true });
+  restrictTo("developer", (id) => !LIVE_PANELS.includes(MODULES[id]?.reads) || panels.includes(MODULES[id]?.reads), { scoped: true });
+  check("a developer on the main Worker sees only Org Analytics until the queries are built", PAGES.length > 0 && PAGES.every((p) => p.section === "Org Analytics"), PAGES.map((p) => p.section).join());
 }
 
 console.log(`\n${pass} passed, ${fail} failed\n`);

@@ -11,6 +11,7 @@ import { applyTheme } from "./theme.js";
 import { collapseBtn } from "./events.js";
 import { API, primeLive, setRole, startPolling } from "./live.js";
 import { onUpdatesChange } from "./updates.js";
+import { showAccount, takeSigninNote } from "./account.js";
 
 if (localStorage.getItem("nh:collapsed") === "1") {
   document.body.classList.add("collapsed");
@@ -40,6 +41,8 @@ async function getJson(path) {
   return res.json();
 }
 
+const signinNote = takeSigninNote();
+
 try {
   const who = await getJson("whoami");
   state.role = who.role;
@@ -51,9 +54,9 @@ try {
     restrictTo(who.role, (id) => {
       const reads = MODULES[id]?.reads;
       return !LIVE_PANELS.includes(reads) || panels.includes(reads);
-    });
+    }, opts);
     setRole(who.role, opts);
-    if (who.role === "public") document.getElementById("logout")?.remove();
+    if (who.scoped) showAccount(who, signinNote);
     if (!PAGES.some((p) => p.id === state.page))
       state.page = (PAGES.find((p) => p.modules.length) ?? PAGES[0]).id;
   }
