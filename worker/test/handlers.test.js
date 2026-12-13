@@ -490,6 +490,24 @@ await handleEvent(
   db,
   "push",
   push({
+    ref: "refs/tags/2.9.5",
+    after: "f".repeat(40),
+    head_commit: { id: "9".repeat(40), timestamp: "2026-08-29T10:00:00-04:00" },
+  }),
+);
+check(
+  "a tag push records the tagged commit, not the tag object",
+  JSON.stringify(row("SELECT sha, committed_at FROM tag_commits WHERE tag_name = '2.9.5'")),
+  JSON.stringify({ sha: "9".repeat(40), committed_at: "2026-08-29T14:00:00Z" }),
+);
+
+await handleEvent(db, "push", push({ ref: "refs/tags/2.9.5", deleted: true }));
+check("a deleted tag is forgotten", row("SELECT COUNT(*) AS n FROM tag_commits").n, 0);
+
+await handleEvent(
+  db,
+  "push",
+  push({
     deleted: true,
     commits: [{ id: "e".repeat(40), message: "x", timestamp: "2026-08-29T14:00:00Z" }],
   }),

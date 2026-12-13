@@ -244,6 +244,17 @@ CREATE TABLE IF NOT EXISTS releases (
 -- just cut an rc is not a repo needing a release.
 CREATE INDEX IF NOT EXISTS idx_releases_repo ON releases (repo, published_at DESC);
 
+-- The commit each tag points at, from tag pushes. A release on a commit that
+-- never reached the default branch (a 2.9.x patch cut from its own branch) is
+-- not the default branch's latest release, whoever made it.
+CREATE TABLE IF NOT EXISTS tag_commits (
+  repo              TEXT NOT NULL,
+  tag_name          TEXT NOT NULL,
+  sha               TEXT NOT NULL,
+  committed_at      TEXT,
+  PRIMARY KEY (repo, tag_name)
+);
+
 -- -------------------------------------------------------------- workflow runs
 
 -- Default-branch Actions runs, one row per run.

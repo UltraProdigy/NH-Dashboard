@@ -109,7 +109,7 @@ const RELEASES = `
           isArchived
           defaultBranchRef { name }
           releases(first: 10, orderBy: { field: CREATED_AT, direction: DESC }) {
-            nodes { tagName publishedAt createdAt isDraft isPrerelease }
+            nodes { tagName publishedAt createdAt isDraft isPrerelease tagCommit { oid committedDate } }
           }
         }
       }
@@ -312,6 +312,7 @@ function* statements(table, columns, rows, conflict, updates) {
  */
 const commits = [];
 const releases = [];
+const tagCommits = [];
 
 /**
  * repo name → how far back its history was swept, as a Date.
@@ -377,6 +378,16 @@ async function write({ partial = false } = {}) {
     out.write(sql);
   }
 
+  for (const sql of statements(
+    "tag_commits",
+    ["repo", "tag_name", "sha", "committed_at"],
+    tagCommits,
+    "repo, tag_name",
+    ["sha", "committed_at"],
+  )) {
+    out.write(sql);
+  }
+
   await new Promise((resolve) => out.end(resolve));
 
   console.log(
@@ -429,6 +440,9 @@ async function main() {
       for (const release of node.releases?.nodes ?? []) {
         const row = releaseRow(node.name, release);
         if (row) releases.push(row);
+        if (row && release.tagCommit?.oid) {
+          tagCommits.push([q(node.name), q(release.tagName), q(release.tagCommit.oid), q(utcSeconds(release.tagCommit.committedDate))]);
+        }
 
         // The newest published, non-draft release decides whether this repo
         // needs a deeper walk than the flat window gives it.

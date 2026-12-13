@@ -413,8 +413,8 @@ async function onWorkflowRun(db, payload) {
  *   landed. `default_branch` is read from the payload rather than assumed —
  *   this org runs both `master` and `main`.
  *
- *   Tag pushes land on `refs/tags/…` and fail the same test, which is what we
- *   want: a tag is the release event's business.
+ *   Tag pushes land on `refs/tags/…` and go to `onTagPush` instead. A release
+ *   webhook carries no tag SHA, and this is the only place one arrives.
  *
  * `via_pr` is written NULL, not 0. The payload has no pull-request field on a
  * commit — the full list is `id, tree_id, distinct, message, timestamp, url,
@@ -432,6 +432,7 @@ async function onPush(db, payload) {
 
   const repo = payload.repository?.name;
   const branch = payload.repository?.default_branch;
+  if (repo && payload.ref?.startsWith("refs/tags/")) return onTagPush(db, repo, payload);
   if (!repo || payload.deleted) return { skipped: "deleted or no repo" };
   if (!branch || payload.ref !== `refs/heads/${branch}`) {
     return { skipped: "not the default branch", ref: payload.ref };
@@ -476,6 +477,33 @@ async function onPush(db, payload) {
     // is the only way anyone would notice.
     truncated: commits.length >= 2048,
   };
+}
+
+/**
+ * `head_commit` is the tagged commit; `after` is the tag object on an annotated
+ * tag, so it is never used in its place.
+ */
+async function onTagPush(db, repo, payload) {
+  const tag = payload.ref.slice("refs/tags/".length);
+  try {
+    if (payload.deleted) {
+      await db.prepare("DELETE FROM tag_commits WHERE repo = ?1 AND tag_name = ?2").bind(repo, tag).run();
+      return { table: "tag_commits", repo, tag, action: "deleted" };
+    }
+    const commit = payload.head_commit;
+    if (!commit?.id) return { skipped: "tag with no commit", tag };
+    await db
+      .prepare(
+        `INSERT INTO tag_commits (repo, tag_name, sha, committed_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (repo, tag_name) DO UPDATE SET sha = excluded.sha, committed_at = excluded.committed_at`,
+      )
+      .bind(repo, tag, commit.id, utcSeconds(commit.timestamp))
+      .run();
+    return { table: "tag_commits", repo, tag };
+  } catch (err) {
+    if (/no such table: tag_commits/.test(String(err))) return { skipped: "tag_commits not migrated", tag };
+    throw err;
+  }
 }
 
 /**
