@@ -1301,6 +1301,15 @@ Releases come first because every tag here becomes a release, and a release's
 creation time is the only real "created" date (lightweight tags have none).
 Tags with no digits at all, such as `latest`, are skipped.
 
+**Off the default branch.** On the default branch, a last tag whose commit the
+default branch doesn't contain is skipped, so a 2.9.x patch released by hand
+from its own branch isn't counted up from. GitHub's `compare` from the default
+branch to the tag decides it: `BEHIND` or `IDENTICAL` is on the branch,
+anything else isn't, and no answer counts as on it. Candidates are checked
+newest first, three at a time, until one is on the branch (at most 10). A tag on
+the branch's HEAD needs no check. If the check fails, the last tag is picked as
+before and the row says so. The pre-release recheck uses the same rule.
+
 **On a branch other than the default** (a branch typed on Releases & Tags), the
 last tag is instead the newest tag on that branch's history: the first commit,
 walking back from the branch's HEAD, that a version tag points to. An
@@ -2356,6 +2365,7 @@ Add an entry when a definition changes, not when data moves. Newest first.
 
 | Date | Metric | Change |
 |---|---|---|
+| 2026-12-13 | Predicted release tag | On the default branch, a last tag whose commit isn't on the default branch is skipped, so hand-made 2.9.x releases no longer set master's next tag. See **Off the default branch** under **Predicted release tag**. |
 | 2026-12-13 | Needs a release | Releases whose tag is on a commit the default branch doesn't have are skipped when picking the latest release, so a 2.9.x patch released by hand no longer resets master's count or hides the repo. See **Off the default branch**. |
 | 2026-12-04 | Dashboard tiers | New, for the main dashboard's sign-in. Admin team, then hiatus (member), then Developers and the teams under it (developer), else member; matched on the GitHub user id. No existing figure moves. See **Dashboard tiers**. |
 | 2026-11-29 | Access sets, panel versions | New, for the public dashboard; nothing serves them yet. No existing figure moves: the full panels are byte-identical with versions on. Each org member's set is the private repos **Effective access** gives them. A version is a fold panel over the public repos plus a set's own. See **Access sets** and **Panel versions**. |

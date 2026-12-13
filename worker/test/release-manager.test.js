@@ -192,6 +192,7 @@ let propsStatus = 200;
 let graphqlMax = Infinity;
 const slow = new Set();
 const prFail = new Set();
+const compareFail = new Set();
 
 const issuer = (auth) => {
   try { return JSON.parse(Buffer.from(auth.replace("Bearer ", "").split(".")[1], "base64url")).iss; } catch { return null; }
@@ -258,6 +259,22 @@ globalThis.fetch = async (url, init = {}) => {
       if (!r) return Response.json({ data: { repository: null } });
       const nodes = r.refs.nodes.filter((n) => !variables.q || n.name.includes(variables.q)).slice(0, variables.n);
       return Response.json({ data: { repository: { ...r, refs: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } });
+    }
+    if (query.includes("compare(headRef")) {
+      const data = {};
+      for (const [, alias, name, body] of query.matchAll(/(r\d+): repository\(owner: \$org, name: "([^"]+)"\) \{ defaultBranchRef \{ ([^\n]*) \} \}/g)) {
+        if (compareFail.has(name)) return Response.json({ errors: [{ message: "Something went wrong" }] });
+        const r = github[name];
+        const master = r?.history.master;
+        const ref = {};
+        for (const [, c, v] of body.matchAll(/(c\d+): compare\(headRef: \$(h\d+_\d+)\)/g)) {
+          const tag = variables[v].replace("refs/tags/", "");
+          const oid = r?.releases.nodes.find((n) => n.tagName === tag)?.tagCommit?.oid ?? r?.refs.nodes.find((n) => n.name === tag)?.target.oid;
+          ref[c] = master ? { status: master.includes(oid) ? "BEHIND" : "DIVERGED" } : null;
+        }
+        data[alias] = r ? { defaultBranchRef: ref } : null;
+      }
+      return Response.json({ data });
     }
     const asked = [...query.matchAll(/(r\d+): repository\(owner: \$org, name: "([^"]+)"\)/g)];
     if (asked.length > graphqlMax || asked.some(([, , name]) => slow.has(name))) return new Response("error code: 502", { status: 502 });
@@ -337,7 +354,7 @@ calls = [];
   const out = await releasePreview(env, ["GTNHLib", "StructureLib", "Navigator", "Failed", "NoWorkflow", "GT-New-Horizons-Modpack", "Gone", "bad name!"], { now: Date.parse("2026-10-24T15:00:00Z") });
   const by = Object.fromEntries(out.body.repos.map((r) => [r.repo, r]));
   check("answers 200", out.status, 200);
-  check("reads GitHub as NH-Dashbot", calls, ["graphql ghs_dashbot"]);
+  check("reads GitHub as NH-Dashbot", calls, ["graphql ghs_dashbot", "graphql ghs_dashbot"]);
   check("drops names that aren't repo names", out.body.repos.length, 7);
   const pack = by["GT-New-Horizons-Modpack"];
   check("dates the modpack, skipping an RC", [pack.lastTag, pack.predicted, pack.dated], ["2.9.0-nightly-2026-10-24", "2.9.0-nightly-2026-10-24-02", true]);
@@ -727,6 +744,32 @@ raw.prepare("INSERT INTO release_snapshot_tags VALUES ('2.9.x', 'Unbumped', '1.1
   check("master that never moved past the base says so", [u.lastTag, /^Skipped 1\.1\.72-GTNH, which is on the 2\.9\.x snapshot's line, so this counts from 1\.1\.71-GTNH\. A Minor bump/.test(u.lastNote)], ["1.1.71-GTNH", true]);
 }
 raw.prepare("DELETE FROM release_snapshot_tags WHERE repo = 'Unbumped'").run();
+github.Handcut = repo("Handcut", {
+  releases: [{ tagName: "2.9.7", sha: sha("7") }, { tagName: "2.9.6", sha: sha("6") }, { tagName: "2.9.5", sha: sha("5") }, { tagName: "2.10.0", sha: sha("c") }],
+  tags: ["2.9.7", "2.9.6", "2.9.5", "2.10.0"],
+  history: { master: [sha("a"), sha("b"), sha("c")] },
+});
+calls = [];
+{
+  const out = await releasePreview(env, [{ repo: "Handcut" }]);
+  const h = out.body.repos[0];
+  check(
+    "releases made by hand off master don't count",
+    [h.lastTag, h.predicted, h.lastNote],
+    ["2.10.0", "2.10.1", "Skipped 2.9.7, which isn't on master, so this counts from 2.10.0"],
+  );
+  check("and it keeps asking past the first few", calls.length, 3);
+  const ok = await releaseRun(env, "admin@example.com", {
+    run: "run-hand0001", last: true, items: [{ repo: "Handcut", tag: "2.10.1", sha: sha("a"), previous: "2.10.0", predicted: "2.10.1", bump: "predicted" }],
+  }, { now: T0 + 14 * 3_600_000, pace: 0 });
+  check("and the recheck agrees", [ok.status, ok.body.results[0].ok], [200, true]);
+  compareFail.add("Handcut");
+  github.Handcut.releases.nodes = github.Handcut.releases.nodes.filter((n) => n.tagName !== "2.10.1");
+  const failed = (await releasePreview(env, [{ repo: "Handcut" }])).body.repos[0];
+  check("a failed check counts as before and says so", [failed.lastTag, /^Couldn't check which releases are on master/.test(failed.lastNote)], ["2.9.7", true]);
+  compareFail.delete("Handcut");
+  delete github.Handcut;
+}
 {
   const conflict = await editSnapshot(env, "admin@example.com", { name: "2.9.x", remove: [{ repo: "Weird", was: "rv3-beta-1090" }] });
   check("an edit against a stale read is refused", [conflict.status, /Weird is rv3-beta-1091/.test(conflict.body.error)], [409, true]);
