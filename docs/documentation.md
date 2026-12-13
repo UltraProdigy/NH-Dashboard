@@ -1248,6 +1248,23 @@ shouldn't be filtered out on a guess, and a range longer than 250 commits is
 only checked over the 250 the compare endpoint returns — a repo that far ahead
 has a PR in it somewhere regardless.
 
+### Releases made off the default branch
+
+The last release is the default branch's last release. A 2.9.x patch released
+by hand from its own branch, with no snapshot and outside the dashboard, is
+skipped both here and in the predicted tag, so master keeps counting from its
+own release.
+
+- **The card** knows a tag's commit from the tag push (`tag_commits`), and
+  skips a release whose commit isn't in the default branch's stored commits.
+  Run migration `017-tag-commits.sql` once; until then tag pushes are skipped
+  and nothing changes. Releases from before it need a backfill run
+  (`worker/backfill-commits.js`, after the migration) to record their commits.
+- **The predicted tag** asks GitHub directly whether the default branch
+  contains each recent tag, so it needs no migration. A row that skipped one
+  says *Skipped 2.9.5, which isn't on master*; if GitHub couldn't answer, the
+  row picks the last tag as before and says so.
+
 ### Exclusions
 
 Each card carries its own filters, as buttons in its own header:
