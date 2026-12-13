@@ -401,6 +401,56 @@ console.log("\na snapshot's line");
   db.close();
 }
 
+// ------------------------------------------------- releases cut off master
+
+console.log("\na release cut from another branch");
+
+{
+  const db = blank();
+  const tagAt = db.prepare("INSERT INTO tag_commits (repo, tag_name, sha, committed_at) VALUES (?, ?, ?, ?)");
+
+  addRepo(db, "Handcut");
+  const base = addCommit(db, "Handcut", 21);
+  addRelease(db, "Handcut", "2.10.0", 20);
+  tagAt.run("Handcut", "2.10.0", base, ago(21));
+  const h1 = addCommit(db, "Handcut", 10);
+  addMergedPr(db, "Handcut", 1, h1);
+  addCommit(db, "Handcut", 3);
+  addRelease(db, "Handcut", "2.9.5", 5);
+  tagAt.run("Handcut", "2.9.5", "b".repeat(40), ago(6));
+
+  addRepo(db, "OldTag", { commitsSince: ago(100) });
+  addRelease(db, "OldTag", "1.0.0", 5);
+  tagAt.run("OldTag", "1.0.0", "c".repeat(40), ago(200));
+  const o1 = addCommit(db, "OldTag", 2);
+  addMergedPr(db, "OldTag", 2, o1);
+
+  addRepo(db, "Unswept", { commitsSince: null });
+  addRelease(db, "Unswept", "3.0.0", 5);
+  tagAt.run("Unswept", "3.0.0", "d".repeat(40), ago(6));
+  const n1 = addCommit(db, "Unswept", 2);
+  addMergedPr(db, "Unswept", 3, n1);
+
+  const got = byRepo(await needsRelease(d1(db), NOW));
+  check(
+    "a release on a commit master doesn't have isn't master's latest",
+    got.Handcut?.tagName === "2.10.0" && got.Handcut?.commitsAhead === 2,
+    JSON.stringify(got.Handcut),
+  );
+  check("a tag older than what the store can see still counts", got.OldTag?.tagName === "1.0.0", JSON.stringify(got.OldTag));
+  check("a repo with no horizon still counts its tag", got.Unswept?.tagName === "3.0.0", JSON.stringify(got.Unswept));
+
+  db.exec("DROP TABLE tag_commits");
+  const before = byRepo(await needsRelease(d1(db), NOW));
+  check("before tag_commits exists, the card answers the old way", !before.Handcut && before.OldTag?.tagName === "1.0.0", JSON.stringify(before));
+
+  db.exec("DROP TABLE release_snapshot_tags");
+  const neither = byRepo(await needsRelease(d1(db), NOW));
+  check("without either table it answers as it always did", neither.OldTag?.tagName === "1.0.0", JSON.stringify(neither));
+
+  db.close();
+}
+
 // ------------------------------------------------------- the store's horizon
 
 console.log("\nhow far back the store can see");

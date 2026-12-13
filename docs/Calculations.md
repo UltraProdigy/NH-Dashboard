@@ -1273,6 +1273,20 @@ skip release r  if  ∃ snapshot row s for r.repo with
 The base tag stays in, so before master's first release past it nothing moves.
 See **Snapshot lines**.
 
+**Off the default branch.** A release whose tag is on a commit the default
+branch doesn't have isn't master's latest either, snapshot or not. This catches
+a 2.9.x patch released by hand. The tag's commit comes from the tag push
+(`tag_commits`), and a missing commit only counts where the store can see:
+
+```
+skip release r  if  ∃ tag_commits t for r with
+  t.committed_at ≥ repos.commits_since
+  and  t.sha ∉ commits for r.repo
+```
+
+A tag with no recorded commit, a repo with no `commits_since`, or a tag older
+than it counts as before.
+
 ### Predicted release tag
 
 On screen: *Release all* dialog, *Releases & Tags*, *New tag*, *Bump*, *learned*, *Predictions kept as-is*
@@ -2342,6 +2356,7 @@ Add an entry when a definition changes, not when data moves. Newest first.
 
 | Date | Metric | Change |
 |---|---|---|
+| 2026-12-13 | Needs a release | Releases whose tag is on a commit the default branch doesn't have are skipped when picking the latest release, so a 2.9.x patch released by hand no longer resets master's count or hides the repo. See **Off the default branch**. |
 | 2026-12-04 | Dashboard tiers | New, for the main dashboard's sign-in. Admin team, then hiatus (member), then Developers and the teams under it (developer), else member; matched on the GitHub user id. No existing figure moves. See **Dashboard tiers**. |
 | 2026-11-29 | Access sets, panel versions | New, for the public dashboard; nothing serves them yet. No existing figure moves: the full panels are byte-identical with versions on. Each org member's set is the private repos **Effective access** gives them. A version is a fold panel over the public repos plus a set's own. See **Access sets** and **Panel versions**. |
 | 2026-11-29 | Repo Activity, Contributor Activity, search pickers, label usage, drilldown picker index | Computed in JS from the same single read of `pull_requests`, `reviews` and `issues` the PR and Issue Analytics folds use, instead of their own ~40 SQL queries. No figure moves: each is byte-identical to its SQL panel on the production export, at two clocks and with repos excluded. See **Repo activity metrics**, **Contributor metrics**, **Drilldown metrics** and **Label metrics**. |

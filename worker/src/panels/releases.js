@@ -119,7 +119,11 @@ const days = (now, iso) =>
  *   repo that just cut an rc is not waiting on a release. Releases on a
  *   snapshot's line (a 2.9.x patch after master moved to 2.10) are not
  *   master's, so they are skipped: in the series, not the base tag, and
- *   published after the snapshot row was saved.
+ *   published after the snapshot row was saved. So is any release whose tag
+ *   is on a commit the default branch doesn't have, which catches the same
+ *   patches when they are released by hand with no snapshot at all. That is
+ *   only decided inside `commits_since`, where a missing commit means
+ *   something; older or unrecorded tags count as before.
  *
  *   `COUNT(*) >= RELEASE_COMMIT_THRESHOLD` is stage 2, replacing `ahead_by`.
  *
@@ -140,15 +144,31 @@ const OFF_SNAPSHOT_LINE = `
                      AND rl.tag_name GLOB s.series AND rl.tag_name <> s.base_tag
                      AND rl.published_at > s.since)`;
 
+const ON_DEFAULT_BRANCH = `
+            AND NOT EXISTS (
+                  SELECT 1 FROM tag_commits t
+                    JOIN repos rp ON rp.name = t.repo
+                   WHERE t.repo = rl.repo AND t.tag_name = rl.tag_name
+                     AND t.committed_at >= rp.commits_since
+                     AND NOT EXISTS (SELECT 1 FROM commits m
+                                      WHERE m.repo = t.repo AND m.sha = t.sha))`;
+
+const FILTERS = [
+  { table: "release_snapshot_tags", sql: OFF_SNAPSHOT_LINE },
+  { table: "tag_commits", sql: ON_DEFAULT_BRANCH },
+];
+
 export async function needsRelease(db, now = Date.now()) {
-  let results;
-  try {
-    results = await needsReleaseRows(db, OFF_SNAPSHOT_LINE);
-  } catch (err) {
-    if (!/no such table: release_snapshot_tags/.test(String(err))) throw err;
-    results = await needsReleaseRows(db, "");
+  let filters = FILTERS;
+  for (;;) {
+    try {
+      return shapeNeedsRelease(await needsReleaseRows(db, filters.map((f) => f.sql).join("")), now);
+    } catch (err) {
+      const missing = filters.find((f) => String(err).includes(`no such table: ${f.table}`));
+      if (!missing) throw err;
+      filters = filters.filter((f) => f !== missing);
+    }
   }
-  return shapeNeedsRelease(results, now);
 }
 
 async function needsReleaseRows(db, offLine) {
