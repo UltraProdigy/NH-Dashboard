@@ -5,7 +5,7 @@ workers_dev = true
 preview_urls = false
 
 [vars]
-DASHBOARD_URL = "https://nh-dashboard-app.gtnh.workers.dev"
+DASHBOARD_URL = "https://admin.dashboard.gtnh.app"
 
 [observability]
 enabled = true

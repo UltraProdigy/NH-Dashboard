@@ -461,7 +461,7 @@ console.log("\ncards\n");
   check("a force push links to the compare", e(c).url.endsWith("/compare/aaa...bbb") && /Force-pushed/.test(e(c).title) && /aaaaaaa/.test(e(c).description));
 
   c = card("custom_property_values", { action: "updated", repository: { ...REPO, full_name: "GTNewHorizons/GT5-Unofficial" }, old_property_values: [{ property_name: "Tier", value: "Core" }], new_property_values: [{ property_name: "Tier", value: "Addon" }, { property_name: "Same", value: "x" }] });
-  check("custom property changes link to the dashboard's page for the repo", e(c).url === "https://nh-dashboard-app.gtnh.workers.dev/custom-properties?view=overview&repo=GT5-Unofficial");
+  check("custom property changes link to the dashboard's page for the repo", e(c).url === "https://admin.dashboard.gtnh.app/custom-properties?view=overview&repo=GT5-Unofficial");
   check("and list what changed", /Tier.*Core.*→.*Addon/.test(e(c).description) && /Same/.test(e(c).description));
 
   c = card("label", { action: "edited", repository: { ...REPO, full_name: "GTNewHorizons/GT5-Unofficial" }, label: { name: "Bug Fix", color: "ff0000" }, changes: { name: { from: "bug" } } });

@@ -3,7 +3,7 @@ const RED = 0xcf222e;
 const ORANGE = 0xd29922;
 const BLUE = 0x0969da;
 const GITHUB_AVATAR = "https://avatars.githubusercontent.com/u/9919?s=200";
-const DASHBOARD = "https://nh-dashboard-app.gtnh.workers.dev";
+const DASHBOARD = "https://admin.dashboard.gtnh.app";
 
 const enc = encodeURIComponent;
 const clip = (s, n) => {

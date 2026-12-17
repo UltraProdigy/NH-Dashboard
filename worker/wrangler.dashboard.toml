@@ -30,4 +30,4 @@ GITHUB_ORG = "GTNewHorizons"
 # The sign-in OAuth App (owned by GTNewHorizons, no scopes, callback
 # https://dashboard.gtnh.app/auth/callback). Public. Empty turns sign-in off.
 GITHUB_OAUTH_CLIENT_ID = "Ov23lizQ8qrHYHDMdAFb"
-ADMIN_URL = "https://nh-dashboard-app.gtnh.workers.dev"
+ADMIN_URL = "https://admin.dashboard.gtnh.app"

@@ -6,7 +6,8 @@ Zero dependencies — Node 20.6+ and its built-in `fetch`. There is no install s
 
 ## Viewing it
 
-**Hosted:** <https://nh-dashboard-app.gtnh.workers.dev>. It's behind a GitHub
+**Hosted:** <https://admin.dashboard.gtnh.app> for admins, and
+<https://dashboard.gtnh.app> for everyone else (see **The main dashboard**). The admin one is behind a GitHub
 login: anyone in the GTNewHorizons org can sign in, and members of the `admin`
 team also see the Admin Resources pages (Dream Panel, Releases & Tags, Labels,
 CI Health, Rulesets, GitHub Logs, Permissions). Logins last a month per browser. Every panel refreshes itself from
