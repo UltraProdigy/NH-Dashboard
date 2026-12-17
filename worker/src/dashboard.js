@@ -1,5 +1,5 @@
 /**
- * The main dashboard, dashboard.gtnh.workers.dev: the same web/ pages as the admin
+ * The main dashboard, dashboard.gtnh.app: the same web/ pages as the admin
  * Worker, with an API that answers per tier. Signing in is the dashboard's own
  * GitHub login (auth.js); without a session everyone is public.
  *

@@ -568,7 +568,7 @@ rows, and they are harmless.
 
 ### The main dashboard
 
-`dashboard.gtnh.workers.dev` is the dashboard for everyone below admin, with no
+`dashboard.gtnh.app` is the dashboard for everyone below admin, with no
 Cloudflare Access and so no seat limit. It serves the same `web/` pages as the
 admin Worker; the API answers per tier and the sidebar hides what the tier
 can't open. The plan is in the "Developer Login Plan" project doc. Built so
@@ -643,7 +643,7 @@ when a sign-in didn't give more than the public tier (`web/js/account.js`).
 
 **Setting it up.** Create an OAuth App under GTNewHorizons → Settings →
 Developer settings → OAuth Apps, with callback
-`https://dashboard.gtnh.workers.dev/auth/callback`. Put its client ID in
+`https://dashboard.gtnh.app/auth/callback`. Put its client ID in
 `wrangler.dashboard.toml` and its secret with `wrangler secret put`. Run
 migration `016-dashboard-login.sql` first.
 
@@ -786,7 +786,7 @@ cards print nothing rather than a zero.
 
 ### Access sets and panel versions
 
-The main dashboard (`dashboard.gtnh.workers.dev`, see **The main dashboard**)
+The main dashboard (`dashboard.gtnh.app`, see **The main dashboard**)
 shows each person only the repos they could see on GitHub. The webhook Worker's
 recompute prepares that data. The `@public` rows are served; the per-set rows
 aren't yet.
