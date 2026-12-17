@@ -819,6 +819,9 @@ is the first 12 hex digits of the SHA-256 of its sorted names; the empty set is
   snapshot reads neither table. A changed one rewrites only the rows that moved.
   Sets are written before the members that point at them, and gone sets
   removed last.
+- The snapshot's public repos are kept in `meta.public_repos` (sorted JSON
+  names), written with the sets and only when the list changes. The main
+  dashboard's member queries build their allowlist from it.
 - If the binding is missing, the read fails, or the snapshot is incomplete
   (`completeSnapshot`), the tables are left as they are, no version is built,
   and the recompute's result says why under `access.skipped`. There is no

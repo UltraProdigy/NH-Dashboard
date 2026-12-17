@@ -91,6 +91,8 @@ async function unit() {
   check("the first store writes every set and member", first.changed && first.writes === access.sets.size + access.members.size, JSON.stringify(first));
   check("members point at their set", all("member_access").includes(`ann=${access.members.get("ann")}==developer`), all("member_access").join(" "));
   check("the public set is stored too", all("access_sets").includes(`${PUBLIC}=[]`));
+  const publicList = () => db.prepare("SELECT value FROM meta WHERE key = 'public_repos'").get()?.value;
+  check("the public repo list is stored", publicList() === JSON.stringify(access.publicRepos) && access.publicRepos.length > 0, publicList());
   reads = 0;
   const again = await storeAccess(DB, access, first.hash);
   check("an unchanged answer reads and writes nothing", !again.changed && reads === 0);
@@ -102,6 +104,14 @@ async function unit() {
   const next = await accessSets(moved);
   const stored = await storeAccess(DB, next, first.hash);
   check("a change writes only what moved", stored.changed && stored.writes === 4, JSON.stringify(stored));
+  check("and the public list follows the snapshot", publicList() === JSON.stringify(next.publicRepos));
+  const opened = structuredClone(moved);
+  const flipped = Object.values(opened.repos).find((r) => r.visibility !== "public");
+  flipped.visibility = "public";
+  const openedAccess = await accessSets(opened);
+  const openedStore = await storeAccess(DB, openedAccess, stored.hash);
+  check("a repo made public joins the stored list", openedStore.changed && JSON.parse(publicList()).includes(flipped.name));
+  await storeAccess(DB, next, openedStore.hash);
   check("bob moved to ann's set", all("member_access").includes(`bob=${next.members.get("ann")}==developer`));
   check("dee is gone, and so are the sets nobody has", !all("member_access").some((r) => r.startsWith("dee=")) && all("access_sets").length === next.sets.size, all("access_sets").join(" "));
 

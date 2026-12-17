@@ -2046,6 +2046,9 @@ Source: `worker/src/access-sets.js`, run by the recompute every tick.
 - **Grouping:** members with the same list share a set. Its key is the first
   12 hex digits of the SHA-256 of the sorted JSON list of names. The empty set
   is `public`.
+- **Public repos:** every repo in the snapshot whose visibility is `public`,
+  archived ones included, stored as `meta.public_repos`. A member's queries see
+  these plus their set's own repos.
 - **Empty case:** with no whole snapshot, the stored sets aren't changed.
 
 ### Dashboard tiers

@@ -116,12 +116,14 @@ export async function accessSets(snap, teams = tierTeams()) {
 
 /**
  * Bring `access_sets` and `member_access` in line with `access`, touching only
- * the rows that moved. A hash of the whole answer is kept in `meta`, so an
- * unchanged tick costs no reads.
+ * the rows that moved, and keep the public repo list in `meta.public_repos` for
+ * the main dashboard's member queries. A hash of the whole answer is kept in
+ * `meta`, so an unchanged tick costs no reads.
  */
 export async function storeAccess(DB, access, storedHash) {
   const people = access.people ?? new Map();
-  const hash = await hashOf(JSON.stringify([[...access.sets], [...access.members], [...people]]));
+  const publicRepos = access.publicRepos ?? null;
+  const hash = await hashOf(JSON.stringify([[...access.sets], [...access.members], [...people], publicRepos]));
   if (hash === storedHash) return { changed: false, hash };
 
   const sets = new Map(
@@ -169,6 +171,17 @@ export async function storeAccess(DB, access, storedHash) {
   }
   for (const key of sets.keys()) {
     if (!access.sets.has(key)) await run("DELETE FROM access_sets WHERE key = ?", key);
+  }
+  if (publicRepos) {
+    const json = JSON.stringify(publicRepos);
+    const row = await DB.prepare("SELECT value FROM meta WHERE key = 'public_repos'").first();
+    if (row?.value !== json) {
+      await DB.prepare(
+        "INSERT INTO meta (key, value) VALUES ('public_repos', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+      )
+        .bind(json)
+        .run();
+    }
   }
   await DB.prepare(
     "INSERT INTO meta (key, value) VALUES ('access_hash', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
