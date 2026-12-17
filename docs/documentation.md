@@ -574,19 +574,26 @@ sign-in only works on the host the OAuth App's callback names. It serves the
 same `web/` pages as the
 admin Worker; the API answers per tier and the sidebar hides what the tier
 can't open. The plan is in the "Developer Login Plan" project doc. Built so
-far: the public tier, and signing in. Signed-in members and developers still
-read the public versions and only Org Analytics; their own pages come next.
+far: the public tier, signing in, and each signed-in person's own panel
+versions. Signed-in members and developers still see only Org Analytics; their
+Queries and Dev Resources pages come next.
 
-**What it serves.** Every read is a `<row>@public` version (see **Access sets
-and panel versions**), answered under the plain name, so the page doesn't know
-which version it got:
+**What it serves.** Every read is a version (see **Access sets and panel
+versions**), answered under the plain name, so the page doesn't know which
+version it got. The public tier reads `<row>@public`. A signed-in member or
+developer reads `<row>@<key>` for their own access set, so Org Analytics
+includes the private repos they can see on GitHub and no others. The key comes
+from the session's join to `member_access` on every request, never from the
+request, and must look like a set key. Until that set's rows exist (a set new
+since the last hourly build), each panel falls back to `@public`, never to the
+full row:
 
 | Route | Returns |
 |---|---|
 | `/api/whoami` | `{ role, scoped: true, login, signedIn }`, plus `note` when a signed-in person gets the public tier and `adminUrl` for admins |
 | `/api/version` | `version`, `checkedAt` and `behind` only, without the admin Worker's Updates, filter and exclusion stamps |
-| `/api/dashboard` | The public panels from their `@public` rows |
-| `/api/panel/:name` | One of `panelsFor("public")` from its `@public` row |
+| `/api/dashboard` | The public panels from the viewer's version |
+| `/api/panel/:name` | One of `panelsFor("public")` from the viewer's version |
 
 Everything else under `/api/` is a 404, for any method: admin panels, panels
 with no versions (`needsRelease`, `byLabel`, `ciHealth`), search, drilldowns
@@ -679,7 +686,9 @@ a fake GitHub: the redirect and its cookie, a mismatched or missing `state`, the
 PKCE exchange and token revocation, non-members, outside collaborators and
 reused logins, each tier (hiatus as member, admin as developer), expired and
 forged sessions, an ex-member and a tier drop on the next request, a stale
-snapshot, sign-out's `Origin` check, and the session housekeeping.
+snapshot, sign-out's `Origin` check, the session housekeeping, and which version
+a signed-in person reads: their own set's, `@public` for a set with no rows yet
+or a key that isn't one, and never the full row.
 
 ### Folded panels
 
@@ -790,8 +799,8 @@ cards print nothing rather than a zero.
 
 The main dashboard (`dashboard.gtnh.app`, see **The main dashboard**)
 shows each person only the repos they could see on GitHub. The webhook Worker's
-recompute prepares that data. The `@public` rows are served; the per-set rows
-aren't yet.
+recompute prepares that data. The public tier is served the `@public` rows and
+anyone signed in their own set's rows.
 
 **Access sets.** Every tick, the recompute reads the Permissions object's
 `/entities` (org, teams and repos, without the change history). For each org
@@ -845,7 +854,7 @@ reads. The filtered tables are new arrays over the same row objects.
   repo with rows writes the full panels' JSON without folding.
 - **Pruning.** When the stored sets change, `<row>@<key>` rows for keys no
   longer in `access_sets` are deleted. A set that's new since the last hourly
-  build has no rows until the next one; the main Worker will serve `@public`
+  build has no rows until the next one; the main Worker serves `@public`
   until then.
 - **Repos missing from the snapshot are hidden.** A version keeps only the
   repos the snapshot says are public, plus the set's own. A repo that has rows

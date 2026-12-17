@@ -4,7 +4,8 @@
  * only uses handleHealth, for the deploy check.
  *
  * `view` is the main Worker's: it reads `<name>@<view>` and answers under the
- * plain name, so the page never knows which version it got.
+ * plain name, so the page never knows which version it got. A list of views is
+ * tried in order per panel; nothing falls back to the full row.
  */
 
 import { refreshTier } from "./recompute.js";
@@ -31,6 +32,24 @@ const rowName = (name, view) => {
   if (!VERSIONED_PANELS.includes(name)) throw new Error(`${name} has no versions`);
   return `${name}@${view}`;
 };
+
+// Each name's row from the first view that has one. A later view is only read
+// for the names the earlier ones lacked, so the usual case is one read.
+async function cachedRows(env, names, view) {
+  const rows = new Map();
+  for (const v of view == null ? [null] : [].concat(view)) {
+    const want = names.filter((n) => !rows.has(n));
+    if (!want.length) break;
+    const stored = want.map((n) => rowName(n, v));
+    const { results } = await env.DB.prepare(
+      `SELECT name, json, computed_at FROM panel_cache WHERE name IN (${stored.map(() => "?").join(", ")})`,
+    )
+      .bind(...stored)
+      .all();
+    for (const row of results) rows.set(want[stored.indexOf(row.name)], row);
+  }
+  return rows;
+}
 
 export async function handleVersion(env, { scoped = false } = {}) {
   const keys = ["version", "checked_at", "behind", ...(scoped ? [] : ADMIN_STAMPS)];
@@ -190,11 +209,7 @@ export async function handleFacets(env) {
  * be the same work repeated for an answer that changes every ten minutes.
  */
 export async function handlePanel(env, name, { view } = {}) {
-  const row = await env.DB.prepare(
-    "SELECT json, computed_at FROM panel_cache WHERE name = ?",
-  )
-    .bind(rowName(name, view))
-    .first();
+  const row = (await cachedRows(env, [name], view)).get(name);
 
   if (!row) return json({ error: "no such panel, or never computed" }, 404);
 
@@ -280,16 +295,10 @@ const EMPTY = {
  */
 export async function handleDashboard(env, role, { view } = {}) {
   const names = panelsFor(role, { scoped: Boolean(view) });
-  const stored = names.map((n) => rowName(n, view));
-  const [{ results }, checked] = await Promise.all([
-    env.DB.prepare(
-      `SELECT name, json, computed_at FROM panel_cache WHERE name IN (${stored.map(() => "?").join(", ")})`,
-    )
-      .bind(...stored)
-      .all(),
+  const [rows, checked] = await Promise.all([
+    cachedRows(env, names, view),
     env.DB.prepare("SELECT value FROM meta WHERE key = 'checked_at'").first(),
   ]);
-  const rows = new Map(results.map((r) => [names[stored.indexOf(r.name)], r]));
 
   let trackedLabels = [];
   const byLabel = rows.get("byLabel");
@@ -314,7 +323,7 @@ export async function handleDashboard(env, role, { view } = {}) {
   });
   entries.push(`"drilldown":${JSON.stringify({ ok: true, error: null, data: null })}`);
 
-  const newest = results.reduce((m, r) => (r.computed_at > m ? r.computed_at : m), "");
+  const newest = [...rows.values()].reduce((m, r) => (r.computed_at > m ? r.computed_at : m), "");
   const head = {
     generatedAt: checked?.value ?? (newest || new Date().toISOString()),
     org: env.GITHUB_ORG ?? DEFAULT_ORG,

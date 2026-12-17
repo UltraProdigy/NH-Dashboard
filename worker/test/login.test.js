@@ -260,10 +260,26 @@ console.log("\nwhat a signed-in tier reads\n");
     async match(req) { return store.get(req.url)?.clone(); },
     async put(req, res) { store.set(req.url, res.clone()); },
   } };
+  const devSet = db.prepare("SELECT set_key FROM member_access WHERE login = 'dev'").get().set_key;
+  const plainSet = db.prepare("SELECT set_key FROM member_access WHERE login = 'plain'").get().set_key;
+  check("the developer has a set of their own and the plain member doesn't", /^[0-9a-f]{12}$/.test(devSet) && plainSet === "public", `${devSet} ${plainSet}`);
+  const early = await call("/api/dashboard", { cookie: dev });
+  check("before their set's rows exist a developer gets the public versions, never the full rows", early.status === 200 && panelsFor("public").every((n) => early.body.panels[n]?.data?.view === "public") && !early.text.includes(PRIVATE));
+  for (const name of panelsFor("public")) put.run(`${name}@${devSet}`, JSON.stringify({ panel: name, view: devSet, repos: [PRIVATE] }), "x");
   const r = await call("/api/dashboard", { cookie: dev });
-  check("a developer gets the public versions for now", r.status === 200 && panelsFor("public").every((n) => r.body.panels[n]?.data?.view === "public") && !r.text.includes(PRIVATE));
+  check("a developer gets their own set's versions", r.status === 200 && panelsFor("public").every((n) => r.body.panels[n]?.data?.view === devSet) && r.text.includes(PRIVATE));
   const p = await call("/api/panel/analytics", { cookie: dev });
-  check("and per panel", p.body?.view === "public" && p.headers.get("cache-control") === "private, no-store");
+  check("and per panel", p.body?.view === devSet && p.headers.get("cache-control") === "private, no-store");
+  db.prepare("DELETE FROM panel_cache WHERE name = ?").run(`repos@${devSet}`);
+  const gap = await call("/api/panel/repos", { cookie: dev });
+  check("a panel missing from their set falls back to its public version", gap.body?.view === "public");
+  db.prepare("UPDATE member_access SET set_key = 'public' WHERE login = 'dev'").run();
+  const pl = await call("/api/dashboard", { cookie: dev });
+  check("someone in the public set reads the public versions", panelsFor("public").every((n) => pl.body.panels[n]?.data?.view === "public") && !pl.text.includes(PRIVATE));
+  db.prepare("UPDATE member_access SET set_key = ? WHERE login = 'dev'").run("../analytics");
+  const odd = await call("/api/panel/analytics", { cookie: dev });
+  check("a set key that isn't a set key is never used", odd.body?.view === "public" && !odd.text.includes(PRIVATE));
+  db.prepare("UPDATE member_access SET set_key = ? WHERE login = 'dev'").run(devSet);
   check("nothing a signed-in member reads goes through the edge cache", [...store.keys()].every((k) => k.endsWith("/public/version")) && !p.headers.has("x-edge-cache"), [...store.keys()].join(" "));
   for (const name of ADMIN_PANELS) {
     const a = await call(`/api/panel/${name}`, { cookie: dev });
