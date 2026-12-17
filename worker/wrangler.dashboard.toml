@@ -28,6 +28,6 @@ enabled = true
 [vars]
 GITHUB_ORG = "GTNewHorizons"
 # The sign-in OAuth App (owned by GTNewHorizons, no scopes, callback
-# https://dashboard.gtnh.workers.dev/auth/callback). Public. Empty: sign-in is off.
-GITHUB_OAUTH_CLIENT_ID = ""
+# https://dashboard.gtnh.app/auth/callback). Public. Empty turns sign-in off.
+GITHUB_OAUTH_CLIENT_ID = "Ov23lizQ8qrHYHDMdAFb"
 ADMIN_URL = "https://nh-dashboard-app.gtnh.workers.dev"
