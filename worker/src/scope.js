@@ -56,17 +56,24 @@ const TABLES = {
 
 const REFERENCE = new RegExp(`\\b(FROM|JOIN)\\s+(${Object.keys(TABLES).join("|")})\\b`, "g");
 
+const quote = (name) => `'${String(name).replaceAll("'", "''")}'`;
+
 /**
- * The rewritten SQL for one exclusion list. Exported so the test can assert the
- * rewrite happens, rather than inferring it from a panel's output.
+ * The rewritten SQL for one exclusion list and, on the main dashboard, an
+ * allowlist of the only repos a query may see. Exported so the test can assert
+ * the rewrite happens, rather than inferring it from a panel's output.
  */
-export function scopeSql(sql, patterns) {
-  if (!patterns.length) return sql;
-  return sql.replace(
-    REFERENCE,
-    (_, keyword, table) =>
-      `${keyword} (SELECT * FROM ${table} WHERE ${includedRepoSql(TABLES[table], patterns)})`,
-  );
+export function scopeSql(sql, patterns, only = null) {
+  if (!patterns.length && !only) return sql;
+  const list = only && only.map(quote).join(", ");
+  return sql.replace(REFERENCE, (_, keyword, table) => {
+    const col = TABLES[table];
+    const where = [
+      ...(only ? [`${col} IN (${list})`] : []),
+      ...(patterns.length ? [includedRepoSql(col, patterns)] : []),
+    ].join(" AND ");
+    return `${keyword} (SELECT * FROM ${table} WHERE ${where})`;
+  });
 }
 
 /**
@@ -77,14 +84,27 @@ export function scopeSql(sql, patterns) {
  * surprise than a missing filter on a query that does not exist yet. If a panel
  * ever needs `batch`, scope it there and add a case here.
  */
-export function scopedDb(db, env) {
+/**
+ * `only`, when given, is the main dashboard's allowlist: a member's queries see
+ * those repos and nothing else. Asking for it without a non-empty list of names
+ * throws rather than running unscoped.
+ */
+export function scopedDb(db, env, opts = {}) {
   const patterns = parseRepoList(env?.NH_INGEST_EXCLUDE);
-  if (!patterns.length) return db;
+  let only = null;
+  if ("only" in opts) {
+    only = opts.only;
+    if (!Array.isArray(only) || !only.length || !only.every((n) => typeof n === "string" && n)) {
+      throw new Error("scopedDb: an allowlist needs repo names");
+    }
+  }
+  if (!patterns.length && !only) return db;
 
   return {
-    prepare: (sql) => db.prepare(scopeSql(sql, patterns)),
+    prepare: (sql) => db.prepare(scopeSql(sql, patterns, only)),
     batch: (...a) => db.batch(...a),
     exec: (...a) => db.exec(...a),
     excluded: patterns.length,
+    ...(only && { allowed: only.length }),
   };
 }
