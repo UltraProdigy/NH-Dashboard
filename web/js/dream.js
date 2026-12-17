@@ -8,7 +8,7 @@ import { age, bareRepo, esc, fmt, repoHref, safeUrl } from "./format.js";
 import { panel } from "./data.js";
 import { applyFilter } from "./table.js";
 import { API, onFiltersStamp } from "./live.js";
-import { applyFilterOp, DREAM_EXCL_KINDS, normaliseFilters } from "./dream-filter-rules.js";
+import { applyFilterOp, DREAM_EXCL_KINDS, matchesRule, normaliseFilters } from "./dream-filter-rules.js";
 
 /* ==========================================================================
    Dream Panel filtering
@@ -32,8 +32,9 @@ import { applyFilterOp, DREAM_EXCL_KINDS, normaliseFilters } from "./dream-filte
 const DREAM_PANELS = Object.keys(DREAM_EXCL_KINDS);
 
 const KIND_LABEL = { repos: "Repos", labels: "Labels" };
+const LIST_KINDS = ["repos", "labels"];
 
-/** "<panelId>:<kind>" — the id a button, a popup and a search box share. */
+/** "<panelId>:<kind>" — the id a list, its search box and its Clear button share. */
 const exclKey = (panelId, kind) => `${panelId}:${kind}`;
 const splitKey = (key) => {
   const i = key.indexOf(":");
@@ -44,7 +45,7 @@ const splitKey = (key) => {
 function exclOf(panelId) {
   const cur = state.dreamExcl[panelId];
   if (cur) return cur;
-  return (state.dreamExcl[panelId] = { repos: [], labels: [] });
+  return (state.dreamExcl[panelId] = { repos: [], labels: [], custom: [] });
 }
 
 /* ---- what a card offers -------------------------------------------------
@@ -96,7 +97,7 @@ function allLabels() {
 
 const byName = (a, b) => a.localeCompare(b);
 
-/** `{ here, rest }` for one popup, both sorted and disjoint. */
+/** `{ here, rest }` for one list, both sorted and disjoint. */
 function exclOptions(panelId, kind) {
   const here = kind === "repos" ? panelRepos(panelId) : panelLabels(panelId);
   const all = kind === "repos" ? orgRepos() : allLabels();
@@ -109,10 +110,24 @@ function exclOptions(panelId, kind) {
 
 /* ---- filtering ---------------------------------------------------------- */
 
+const ruledOut = (rules, pr) => rules.some(rule => matchesRule(rule, pr));
+
+/*
+ * Needs a release rows are repos, not PRs. A repo drops out only when every PR
+ * waiting on it is ruled out; a PR commit the store can't name keeps it, as
+ * does a row from the static build, which doesn't list PRs.
+ */
+function customExcluded(rules, r) {
+  if (!rules.length) return false;
+  if (!Array.isArray(r.prs)) return r.number != null && ruledOut(rules, r);
+  return !r.unmatchedPr && r.prs.length > 0 && r.prs.every(pr => ruledOut(rules, pr));
+}
+
 const isExcludedRow = (panelId, r) => {
   const ex = exclOf(panelId);
   return ex.repos.includes(bareRepo(r.repo)) ||
-    (r.labels ?? []).some(l => ex.labels.includes(l.name));
+    (r.labels ?? []).some(l => ex.labels.includes(l.name)) ||
+    customExcluded(ex.custom ?? [], r);
 };
 
 const isExcludedRepo = (panelId, repo) => exclOf(panelId).repos.includes(bareRepo(repo));
@@ -229,7 +244,7 @@ function resetLabelCard() {
   saveLabels();
 }
 
-/** Add and Reset, which sit alongside this card's two exclusion buttons. */
+/** Add and Reset, which sit beside this card's Exclusions button. */
 function labelCardControlsHtml() {
   const max = labelMax();
   const atMax = state.dreamLabels.length >= max;
@@ -308,26 +323,24 @@ function byLabelHtml(expanded) {
 }
 
 /* ---- the controls in a card header --------------------------------------
-   The buttons sit on the card they filter. They used to sit on the page
-   toolbar, which is where a control that changes the whole page belongs — and
-   these don't: hiding a repo from Needs a release should say nothing about
-   whether you want to see its open PRs. A control that far from what it
-   affects also reads as page-wide, which is exactly what it was. */
+   One Exclusions button per card, at the header's right edge. It opens a modal
+   with everything the card hides: its repo and label lists side by side, and
+   the custom author/title rules under them. */
+
+const exclCount = (panelId) => {
+  const ex = exclOf(panelId);
+  return DREAM_EXCL_KINDS[panelId].reduce((n, kind) => n + (ex[kind]?.length ?? 0), 0);
+};
 
 function exclControlsHtml(panelId, extra = "") {
-  const kinds = DREAM_EXCL_KINDS[panelId];
-  if (!kinds) return "";
-  const ex = exclOf(panelId);
-  return `<span class="card-filters">${extra}${kinds.map(kind => {
-    const key = exclKey(panelId, kind);
-    const n = ex[kind].length;
-    return `<button class="ghost excl-btn" data-exclbtn="${esc(key)}"
-      aria-expanded="${state.exclOpen === key}">${KIND_LABEL[kind]}${
-      n ? ` <span class="count">${n}</span>` : ""} ▾</button>`;
-  }).join("")}</span>`;
+  if (!DREAM_EXCL_KINDS[panelId]) return "";
+  const n = exclCount(panelId);
+  return `<span class="card-filters excl-filters">${extra}<button class="ghost excl-btn" data-exclbtn="${esc(panelId)}"
+      aria-haspopup="dialog" aria-expanded="${state.exclOpen === panelId}">Exclusions${
+      n ? ` <span class="count">${n}</span>` : ""}</button></span>`;
 }
 
-/* ---- the exclusion popups -----------------------------------------------
+/* ---- the exclusions modal -----------------------------------------------
    Checkbox lists rather than native <select multiple> boxes: the native control
    is a fixed-height scrolling list that can't show which of 80 repos are ticked
    without scrolling, and ctrl-clicking to deselect one item is a well-known way
@@ -337,9 +350,7 @@ function exclControlsHtml(panelId, extra = "") {
    ordinary block. Both a grid with a fixed first track and a flex line with a
    non-shrinking box looked equivalent and weren't — each ended up handing the
    free space to the wrong place and dropping the box in the middle of the row
-   with the name squeezed against the right edge. Neither construction is used
-   here any more: there is no free space to distribute, so there is nothing to
-   distribute wrongly. */
+   with the name squeezed against the right edge. */
 
 /** One checkbox row. */
 const exclOpt = (key, name, on) => `
@@ -349,13 +360,10 @@ const exclOpt = (key, name, on) => `
   </label>`;
 
 /**
- * The rows for one popup: everything currently hidden first, then what's on
- * this card, then the rest of the org.
- *
- * Eighty repos don't fit in a popup, so what you've already excluded would
- * otherwise be somewhere down an alphabetical list you have to scroll to audit.
- * Pinned to the top, "what am I hiding" is the first thing the list answers.
- * The search box filters the two unpinned groups.
+ * The rows for one list: everything currently hidden first, then what's on
+ * this card, then the rest of the org. Pinned to the top, "what am I hiding"
+ * is the first thing the list answers. The search box filters the two
+ * unpinned groups.
  */
 function exclListHtml(key) {
   const [panelId, kind] = splitKey(key);
@@ -379,24 +387,113 @@ function exclListHtml(key) {
     group("Elsewhere in the org", elsewhere);
 }
 
-function exclPopHtml(key) {
-  const [panelId, kind] = splitKey(key);
+const clearBtn = (key, n) =>
+  `<button class="ghost" data-exclclear="${esc(key)}"${n ? "" : " disabled"}>Clear</button>`;
+
+function exclListSection(panelId, kind) {
+  const key = exclKey(panelId, kind);
   const n = exclOf(panelId)[kind].length;
-  return `<div class="excl-head">
-      <span title="Shared by every admin">${n ? `${n} hidden from this card for everyone` : "Hide from this card for everyone"}</span>
-      <button class="ghost" data-exclclear="${esc(key)}"${n ? "" : " disabled"}>Clear</button>
-    </div>${filterError ? `<div class="excl-err">${esc(filterError)}</div>` : ""}
+  return `<section class="excl-sec">
+    <div class="excl-head"><span>${KIND_LABEL[kind]}${n ? ` <span class="count">${n}</span>` : ""}</span>${clearBtn(key, n)}</div>
     <div class="excl-search">
-      <input type="search" data-exclq="${esc(key)}" autocomplete="off"
+      <input type="search" data-exclq="${esc(key)}" data-focuskey="q:${esc(key)}" autocomplete="off"
              placeholder="Search ${esc(kind)}…" value="${esc(state.exclQ[key] ?? "")}">
     </div>
-    <div class="excl-list" id="exclList">${exclListHtml(key)}</div>`;
+    <div class="excl-list" data-excllist="${esc(key)}">${exclListHtml(key)}</div>
+  </section>`;
 }
 
-/** Repaint the open list in place — a full render() would drop the search caret. */
+/* ---- custom rules ------------------------------------------------------- */
+
+const ruleDraft = { author: "", title: "" };
+
+/** Authors seen on any Dream card, offered as suggestions in the author box. */
+function knownAuthors() {
+  const out = new Set();
+  for (const id of DREAM_PANELS) {
+    const p = panel(id);
+    if (!p?.ok) continue;
+    const lists = id === "byLabel" ? Object.values(p.data) : [p.data];
+    for (const list of lists) for (const r of list) {
+      if (r.author) out.add(r.author);
+      for (const pr of r.prs ?? []) if (pr.author) out.add(pr.author);
+    }
+  }
+  return [...out].sort(byName);
+}
+
+const CUSTOM_HINT = {
+  needsRelease: "A merged PR that matches stops counting toward a release, so a repo drops off once everything waiting on it matches.",
+};
+
+function ruleHtml(rule, i) {
+  const parts = [
+    rule.author ? `by <b>${esc(rule.author)}</b>` : "",
+    rule.title ? `title contains <b>“${esc(rule.title)}”</b>` : "",
+  ].filter(Boolean).join(" and ");
+  return `<li class="excl-rule"><span>${parts}</span>
+    <button class="ghost mini" data-exclruledel="${i}" aria-label="Remove this rule">×</button></li>`;
+}
+
+function exclCustomSection(panelId) {
+  const rules = exclOf(panelId).custom ?? [];
+  const key = exclKey(panelId, "custom");
+  return `<section class="excl-custom">
+    <div class="excl-head"><span>Custom exclusions${rules.length ? ` <span class="count">${rules.length}</span>` : ""}</span>${clearBtn(key, rules.length)}</div>
+    <p class="excl-hint">${esc(CUSTOM_HINT[panelId] ?? "Hides PRs that match.")} Fill in an author, a word in the title, or both. Case doesn't matter.</p>
+    ${rules.length ? `<ul class="excl-rules">${rules.map(ruleHtml).join("")}</ul>` : ""}
+    <form class="excl-ruleform" data-exclruleform="${esc(panelId)}" autocomplete="off">
+      <input type="text" name="author" data-exclrule="author" data-focuskey="rule:author" list="exclAuthors"
+             placeholder="Author" value="${esc(ruleDraft.author)}" aria-label="Author's GitHub login">
+      <input type="text" name="title" data-exclrule="title" data-focuskey="rule:title"
+             placeholder="Word in the title" value="${esc(ruleDraft.title)}" aria-label="Word in the title">
+      <button type="submit" class="ghost"${ruleDraft.author.trim() || ruleDraft.title.trim() ? "" : " disabled"}>Add</button>
+    </form>
+    <datalist id="exclAuthors">${knownAuthors().map(a => `<option value="${esc(a)}">`).join("")}</datalist>
+  </section>`;
+}
+
+function exclModalHtml(panelId, label) {
+  const kinds = DREAM_EXCL_KINDS[panelId];
+  const lists = LIST_KINDS.filter(k => kinds.includes(k));
+  return `<div class="perm-modal excl-modal" data-exclbackdrop>
+    <div class="perm-panel excl-panel${lists.length > 1 ? " wide" : ""}" role="dialog" aria-modal="true" aria-label="Exclusions for ${esc(label)}">
+      <header class="excl-top">
+        <h3>Exclusions</h3><span class="sub">${esc(label)} · shared by every admin</span>
+        <button class="ghost" data-exclclose>Close</button>
+      </header>
+      ${filterError ? `<div class="excl-err">${esc(filterError)}</div>` : ""}
+      <div class="excl-body">
+        <div class="excl-cols${lists.length > 1 ? " two" : ""}">${lists.map(k => exclListSection(panelId, k)).join("")}</div>
+        ${kinds.includes("custom") ? exclCustomSection(panelId) : ""}
+      </div>
+    </div>
+  </div>`;
+}
+
+/** Repaint one list in place — a full render() would drop the search caret. */
 function updateExclList(key) {
-  const el = document.getElementById("exclList");
+  const el = document.querySelector(`[data-excllist="${CSS.escape(key)}"]`);
   if (el) el.innerHTML = exclListHtml(key);
+}
+
+function setRuleDraft(field, value) {
+  ruleDraft[field] = value;
+  const btn = document.querySelector("form[data-exclruleform] button[type=submit]");
+  if (btn) btn.disabled = !(ruleDraft.author.trim() || ruleDraft.title.trim());
+}
+
+function addRule(panelId) {
+  const rule = { author: ruleDraft.author, title: ruleDraft.title };
+  if (!rule.author.trim() && !rule.title.trim()) return;
+  ruleDraft.author = "";
+  ruleDraft.title = "";
+  sendFilterOp({ panel: panelId, kind: "custom", rule, on: true });
+}
+
+function removeRule(panelId, i) {
+  const rule = exclOf(panelId).custom?.[i];
+  if (rule) sendFilterOp({ panel: panelId, kind: "custom", rule, on: false });
 }
 
 /* ---- shared persistence ------------------------------------------------ */
@@ -490,12 +587,13 @@ function loadLabels() {
 
 export {
   addLabelColumn,
+  addRule,
   byLabelCount,
   byLabelHtml,
   cardReposFrom,
   clearExclusions,
   exclControlsHtml,
-  exclPopHtml,
+  exclModalHtml,
   isExcludedRepo,
   labelCardControlsHtml,
   loadExclusions,
@@ -503,8 +601,10 @@ export {
   onFiltersChange,
   panelRows,
   removeLabelColumn,
+  removeRule,
   resetLabelCard,
   setLabelColumn,
+  setRuleDraft,
   toggleExclusion,
   updateExclList,
   visibleLabels,

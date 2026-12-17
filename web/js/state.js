@@ -69,11 +69,11 @@ const state = {
   // cuts is noise on Needs a release and perfectly relevant on Approved, and one
   // shared list forced those two answers to be the same.
   // Filled in by loadExclusions() from the shared list in D1; shape is panel
-  // id -> { repos, labels }.
+  // id -> { repos, labels, custom }.
   dreamExcl: {},
-  // Which exclusion popup is open, if any: null, or "<panelId>:<kind>".
+  // Which card's exclusions modal is open, if any: null or a panel id.
   exclOpen: null,
-  exclQ: {},          // search text, keyed the same way
+  exclQ: {},          // search text per list, keyed "<panelId>:<kind>"
   // Which labels By label is showing, one column each, in the order they
   // appear. Filled in by loadLabels(); see DREAM_LABELS_DEFAULT.
   dreamLabels: [],

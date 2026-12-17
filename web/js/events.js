@@ -4,17 +4,19 @@ import { closeFindPop, findOptions, updateFindPop } from "./modules/find.js";
 import { SEG_KEY } from "./module-helpers.js";
 import {
   addLabelColumn,
+  addRule,
   clearExclusions,
   removeLabelColumn,
+  removeRule,
   resetLabelCard,
   setLabelColumn,
+  setRuleDraft,
   toggleExclusion,
   updateExclList,
 } from "./dream.js";
 import {
   closeCombo,
   comboOptions,
-  positionExclPop,
   render,
   updateComboPop,
 } from "./render.js";
@@ -126,7 +128,7 @@ document.getElementById("view").addEventListener("click", e => {
      Stopped here rather than left to bubble: the document-level
      close-on-outside-click handler would otherwise see this same click *after*
      render() has torn the button out of the DOM, and decide it landed outside
-     the popup it just opened. */
+     the modal it just opened. */
   const lf = e.target.closest("button[data-labelsfor]");
   if (lf) {
     state.labelRepo = lf.dataset.labelsfor;
@@ -136,9 +138,7 @@ document.getElementById("view").addEventListener("click", e => {
   const eb = e.target.closest("button[data-exclbtn]");
   if (eb) {
     e.stopPropagation();
-    // Opening one closes the other — there's one popup, and it belongs to
-    // whichever button was asked for it last.
-    state.exclOpen = state.exclOpen === eb.dataset.exclbtn ? null : eb.dataset.exclbtn;
+    state.exclOpen = eb.dataset.exclbtn;
     return render();
   }
 
@@ -511,7 +511,7 @@ document.getElementById("toolbar").addEventListener("click", e => {
 });
 
 /* ==========================================================================
-   The exclusion popup
+   The exclusions modal
    --------------------------------------------------------------------------
    It lives in its own layer at the end of <body> rather than inside the card
    that opened it, so its events arrive here rather than with the card's.
@@ -519,51 +519,72 @@ document.getElementById("toolbar").addEventListener("click", e => {
 
 const popLayer = document.getElementById("popLayer");
 
-// Typing in the search repaints only the list, for the same reason the
-// combobox does: render() would rebuild the popup and drop the caret.
+const closeExcl = () => {
+  const id = state.exclOpen;
+  state.exclOpen = null;
+  render();
+  if (id) document.querySelector(`button[data-exclbtn="${CSS.escape(id)}"]`)?.focus();
+};
+
+// Typing in a search repaints only its list, for the same reason the combobox
+// does: render() would rebuild the modal mid-keystroke.
 popLayer.addEventListener("input", e => {
   const key = e.target.dataset?.exclq;
-  if (!key) return;
-  state.exclQ[key] = e.target.value;
-  updateExclList(key);
+  if (key) {
+    state.exclQ[key] = e.target.value;
+    return updateExclList(key);
+  }
+  const field = e.target.dataset?.exclrule;
+  if (field) setRuleDraft(field, e.target.value);
 });
 
-/* Both are scoped to the button they sit under: "Clear" beneath Repos should
-   not silently un-hide every label as well, nor touch the card next to it.
-   Each stops its click so the document handler doesn't then read it as landing
-   outside a popup render() has already replaced. */
+/* Each stops its click so the document handler doesn't read it as landing
+   outside a modal render() has already replaced. Clear is scoped to its own
+   list: clearing repos never touches labels or rules. */
 popLayer.addEventListener("click", e => {
+  if (e.target.matches("[data-exclbackdrop]") || e.target.closest("button[data-exclclose]")) {
+    e.stopPropagation();
+    return closeExcl();
+  }
   const ec = e.target.closest("button[data-exclclear]");
   if (ec) {
     e.stopPropagation();
     clearExclusions(ec.dataset.exclclear);
     return render();
   }
+  const rd = e.target.closest("button[data-exclruledel]");
+  if (rd) {
+    e.stopPropagation();
+    removeRule(state.exclOpen, Number(rd.dataset.exclruledel));
+    return render();
+  }
 });
 
-/**
- * Ticking a box repaints the page — the card, its tab badge and the By-label
- * picker all read the exclusions — but the popup stays open, since the point
- * of a multi-select is picking several without reopening it each time.
- */
+popLayer.addEventListener("submit", e => {
+  const form = e.target.closest("form[data-exclruleform]");
+  if (!form) return;
+  e.preventDefault();
+  addRule(form.dataset.exclruleform);
+  render();
+  document.querySelector('#popLayer [data-focuskey="rule:author"]')?.focus();
+});
+
+/* Ticking a box repaints the page — the card, its tab badge and the By-label
+   picker all read the exclusions — but the modal stays open, since the point
+   of a multi-select is picking several without reopening it each time. */
 popLayer.addEventListener("change", e => {
   const box = e.target.closest("input[data-excl]");
   if (!box) return;
   toggleExclusion(box.dataset.excl, box.value, box.checked);
-  // render() rebuilds the popup from scratch; put the list's scroll position
-  // back so ticking the fortieth repo doesn't fling you to the top.
-  const top = document.getElementById("exclList")?.scrollTop ?? 0;
   render();
-  const fresh = document.getElementById("exclList");
-  if (fresh) fresh.scrollTop = top;
 });
 
-/* Anchored to a button in the page, so it has to follow it. Repositioned
-   rather than closed: scrolling the list scrolls the page underneath once the
-   list hits its end, and a popup that vanished when that happened would be
-   unusable with a trackpad. */
-addEventListener("scroll", () => { if (state.exclOpen) positionExclPop(); }, true);
-addEventListener("resize", () => { if (state.exclOpen) positionExclPop(); });
+addEventListener("keydown", e => {
+  if (e.key === "Escape" && state.exclOpen) {
+    e.preventDefault();
+    closeExcl();
+  }
+});
 
 /* Combobox keyboard handling. Kept on the toolbar rather than the input
    because render() replaces the input element wholesale. */

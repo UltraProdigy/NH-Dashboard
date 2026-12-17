@@ -419,12 +419,12 @@ input::placeholder, textarea::placeholder {
   border-radius: var(--timber-radius);
 }
 
-:is(.combo-pop, .excl-pop, .perm-results, .log-tip, .daily-dialog, .perm-panel) {
+:is(.combo-pop, .perm-results, .log-tip, .daily-dialog, .perm-panel) {
   border-radius: var(--timber-radius);
   box-shadow: var(--timber-pop-shadow);
 }
 
-:root[data-theme="light"] :is(.combo-pop, .excl-pop, .daily-dialog) {
+:root[data-theme="light"] :is(.combo-pop, .daily-dialog) {
   box-shadow: var(--timber-pop-shadow);
 }
 

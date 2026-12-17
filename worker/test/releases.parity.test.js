@@ -126,11 +126,11 @@ function addCommit(db, repo, daysAgo, extra = {}) {
   return sha;
 }
 
-function addMergedPr(db, repo, number, sha) {
+function addMergedPr(db, repo, number, sha, extra = {}) {
   db.prepare(
-    `INSERT INTO pull_requests (repo, number, created_at, updated_at, state, merge_commit_sha)
-     VALUES (?, ?, ?, ?, 'MERGED', ?)`,
-  ).run(repo, number, ago(30), ago(30), sha);
+    `INSERT INTO pull_requests (repo, number, title, author, created_at, updated_at, state, merge_commit_sha)
+     VALUES (?, ?, ?, ?, ?, ?, 'MERGED', ?)`,
+  ).run(repo, number, extra.title ?? null, extra.author ?? null, ago(30), ago(30), sha);
 }
 
 const byRepo = (rows) => Object.fromEntries(rows.map((r) => [r.repo, r]));
@@ -491,6 +491,39 @@ console.log("\nhow far back the store can see");
   );
 
   db.close();
+}
+
+console.log("\nwhat the custom exclusions read");
+
+{
+  const db = blank();
+  addRepo(db, "Listed");
+  addRelease(db, "Listed", "1.0.0", 10);
+  addMergedPr(db, "Listed", 4, addCommit(db, "Listed", 2), { title: "Update workflows", author: "UltraProdigy" });
+  addMergedPr(db, "Listed", 3, addCommit(db, "Listed", 3), { title: "Fix crash", author: "Dream" });
+  addMergedPr(db, "Listed", 1, addCommit(db, "Listed", 12), { title: "Released already", author: "Dream" });
+  addCommit(db, "Listed", 1, { viaPr: 0 });
+
+  addRepo(db, "Rebased");
+  addRelease(db, "Rebased", "1.0.0", 10);
+  addMergedPr(db, "Rebased", 9, addCommit(db, "Rebased", 2), { title: "ci: workflow", author: "UltraProdigy" });
+  addCommit(db, "Rebased", 3, { viaPr: 1 });
+
+  const rows = byRepo(await needsRelease(d1(db), NOW));
+  check(
+    "each row lists the PRs merged since its release, oldest number first",
+    JSON.stringify(rows.Listed?.prs) === JSON.stringify([
+      { number: 3, title: "Fix crash", author: "Dream" },
+      { number: 4, title: "Update workflows", author: "UltraProdigy" },
+    ]),
+    JSON.stringify(rows.Listed?.prs),
+  );
+  check("direct commits add no PR and no unknown", rows.Listed?.unmatchedPr === false);
+  check(
+    "a PR commit no PR row names is reported, so no rule can hide it",
+    rows.Rebased?.unmatchedPr === true && rows.Rebased.prs.length === 1,
+    JSON.stringify(rows.Rebased),
+  );
 }
 
 console.log(`\n${pass} passed, ${failures.length} failed`);

@@ -7,14 +7,14 @@ select.inline-sel {
 }
 select.inline-sel:hover { color: var(--text); border-color: var(--accent); }
 
-/* ---------- dream panel: exclusion filters ----------
-   One button per kind, in the header of the card it filters. Repos and labels
-   are two unrelated decisions, and pairing them in a two-column popup meant
-   every rule in here had to work at half width. */
 .card-filters { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
-/* Both this and .expand would otherwise claim the header's slack and split it,
-   leaving the filters stranded mid-header. */
-.card-filters ~ .expand { margin-left: 6px; }
+
+/* ---------- dream panel: exclusions ----------
+   Last in the header so the button sits at the card's right edge. With a
+   freshness label the label takes the slack instead; two auto margins would
+   split it and strand the controls mid-header. */
+.excl-filters { order: 2; }
+.card-freshness ~ .excl-filters { margin-left: 0; }
 .excl-btn { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; font-size: 11px; }
 /* The tab badge's own left margin, on top of the button's gap, reads as a space. */
 .excl-btn .count { margin-left: 0; }
@@ -22,51 +22,43 @@ select.inline-sel:hover { color: var(--text); border-color: var(--accent); }
 .excl-btn[disabled] { opacity: .45; cursor: default; }
 .excl-btn[disabled]:hover { border-color: var(--border); }
 
-/* Positioned by script against the button that opened it, and drawn from a
-   layer at the end of <body>. A card clips its overflow so its table can have
-   rounded corners, and is a query container so its KPI strips size against it
-   — a popup inside the header is cut off at the header's bottom edge either
-   way, and no rule inside the card can undo that. */
-.excl-pop {
-  position: fixed; z-index: 60; left: 0; top: 0;
-  width: min(340px, calc(100vw - 24px));
-  max-height: min(440px, 70vh);
-  background: var(--panel); border: 1px solid var(--border);
-  border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.28);
-  overflow: hidden;
-  display: flex; flex-direction: column;
+.perm-panel.excl-panel { width: min(560px, 100%); }
+.perm-panel.excl-panel.wide { width: min(860px, 100%); }
+.excl-top {
+  flex: none; display: flex; align-items: baseline; gap: 10px;
+  padding: 12px 14px; border-bottom: 1px solid var(--border);
 }
-:root[data-theme="light"] .excl-pop { box-shadow: 0 8px 24px rgba(31,35,40,.12); }
+.excl-top h3 { margin: 0; font-size: 14px; }
+.excl-top .sub { color: var(--muted); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.excl-top .ghost { margin-left: auto; flex: none; padding: 4px 9px; font-size: 11px; }
+.excl-body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+
+.excl-cols { display: grid; grid-template-columns: 1fr; }
+.excl-cols.two { grid-template-columns: 1fr 1fr; }
+.excl-cols.two > .excl-sec + .excl-sec { border-left: 1px solid var(--border); }
+.excl-sec { display: flex; flex-direction: column; min-width: 0; height: 300px; }
+
 .excl-head {
   flex: none;
   display: flex; align-items: center; gap: 8px;
-  padding: 10px 12px; border-bottom: 1px solid var(--border);
-  color: var(--muted); font-size: 12px;
+  padding: 9px 12px; border-bottom: 1px solid var(--border);
+  color: var(--text); font-size: 12px; font-weight: 600;
 }
-/* Two buttons and a sentence in 340px: the sentence is the part that gives. */
 .excl-head > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.excl-head .ghost { flex: none; padding: 4px 9px; font-size: 11px; }
-/* Only the first of the two takes the slack, so they stay a pair. */
-.excl-head > button:first-of-type { margin-left: auto; }
+.excl-head .count { margin-left: 4px; }
+.excl-head .ghost { flex: none; margin-left: auto; padding: 3px 8px; font-size: 11px; font-weight: 400; }
 .excl-head .ghost[disabled] { opacity: .45; cursor: default; }
 .excl-head .ghost[disabled]:hover { border-color: var(--border); }
 
 /* The global `input[type="search"]` rule sets a 260px floor, which is right
-   for the toolbar and too wide for this popup. Qualified with .excl-pop so it
-   wins on specificity rather than on source order. */
-.excl-pop input[type="search"] {
+   for the toolbar and too wide for a half-width column. */
+.excl-panel input[type="search"] {
   width: 100%; min-width: 0;
   padding: 5px 8px; font-size: 12px;
 }
-.excl-search { flex: none; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+.excl-search { flex: none; padding: 8px 12px; border-bottom: 1px solid var(--border); }
 .excl-list { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; padding: 6px 0 8px; }
 
-/* The row pins its checkbox with absolute positioning and leaves the name an
-   ordinary block. Flex and grid both looked right and weren't: each has free
-   space to hand out, and each managed to hand it to the wrong place — the box
-   ended up adrift in the middle of the row with the name crushed against the
-   right edge. There is no free space here to distribute, so there is nothing
-   left to distribute wrongly. */
 .excl-opt {
   display: block; position: relative;
   padding: 5px 12px 5px 37px;
@@ -77,8 +69,6 @@ select.inline-sel:hover { color: var(--text); border-color: var(--accent); }
 .excl-opt:hover { background: var(--panel-2); }
 .excl-opt > input[type="checkbox"] {
   position: absolute; left: 12px; top: 50%;
-  /* Half the height, rather than a translate: one fewer thing between the
-     declared position and where the box lands. */
   width: 15px; height: 15px; margin: -7px 0 0 0;
   accent-color: var(--accent);
 }
@@ -87,16 +77,33 @@ select.inline-sel:hover { color: var(--text); border-color: var(--accent); }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--text);
 }
-/* What's currently hidden should be findable without reading every row. */
 .excl-opt.on .nm { color: var(--accent); }
 .excl-sep {
   padding: 8px 12px 4px; margin-top: 2px;
   border-top: 1px solid var(--border);
   color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .04em;
 }
-/* A rule under the search box and above the first group draws a second line
-   4px below the one the search box already has. */
 .excl-list > .excl-sep:first-child { border-top: none; margin-top: 0; padding-top: 2px; }
+
+.excl-custom { border-top: 1px solid var(--border); }
+.excl-hint { margin: 0; padding: 9px 12px 0; color: var(--muted); font-size: 12px; }
+.excl-rules { list-style: none; margin: 8px 12px 0; padding: 0; border: 1px solid var(--border); border-radius: 6px; }
+.excl-rule { display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 10px; font-size: 12px; }
+.excl-rule + .excl-rule { border-top: 1px solid var(--border); }
+.excl-rule b { font-weight: 600; }
+.excl-rule .ghost { margin-left: auto; flex: none; padding: 1px 8px; font-size: 13px; line-height: 1.2; }
+.excl-ruleform { display: flex; gap: 8px; padding: 10px 12px 12px; }
+.excl-ruleform input[type="text"] { flex: 1; min-width: 0; padding: 5px 8px; font-size: 12px; }
+.excl-ruleform .ghost { flex: none; padding: 4px 12px; font-size: 12px; }
+.excl-ruleform .ghost[disabled] { opacity: .45; cursor: default; }
+.excl-ruleform .ghost[disabled]:hover { border-color: var(--border); }
+
+@media (max-width: 640px) {
+  .excl-cols.two { grid-template-columns: 1fr; }
+  .excl-cols.two > .excl-sec + .excl-sec { border-left: none; border-top: 1px solid var(--border); }
+  .excl-sec { height: 240px; }
+  .excl-ruleform { flex-wrap: wrap; }
+}
 
 /* ---------- a list that takes the slack ----------
    On the overview a card is stretched to its row's height, and its row is as

@@ -26,7 +26,7 @@ import {
 import { hasIssues, issuesOf } from "./issue-data.js";
 import { opponents, vsList } from "./versus-data.js";
 import { API, lazyPanel } from "./live.js";
-import { byLabelCount, exclPopHtml, panelRows } from "./dream.js";
+import { byLabelCount, exclModalHtml, panelRows } from "./dream.js";
 import { contributorRows } from "./contributor-data.js";
 import { href } from "./paths.js";
 import { renderArtwork } from "./artwork.js";
@@ -623,52 +623,46 @@ function pageBody() {
   return grouped ? `<div class="stack">${cards}</div>` : cards;
 }
 
-/* ---- the exclusion popup ------------------------------------------------
-   Rendered into a layer at the end of <body> rather than inside the card whose
-   button opened it. A card is `overflow: hidden` so its table can have rounded
-   corners, and it's a query container so its KPI strips can size against it —
-   between them a popup drawn inside the header is both clipped at the header's
-   bottom edge and positioned against the card. Neither is fixable from inside;
-   the popup has to be somewhere else in the tree and pointed at the button. */
+/* ---- the exclusions modal -----------------------------------------------
+   Drawn into the layer at the end of <body>, outside every card: a card clips
+   its overflow and is a query container, and neither suits an overlay.
+
+   Every render() rebuilds it, so whatever had focus — a search box, a rule
+   field — and each list's scroll position are carried across the rebuild. */
 
 function renderExclPop() {
   const layer = document.getElementById("popLayer");
-  const key = state.exclOpen;
-  const btn = key
-    ? document.querySelector(`button[data-exclbtn="${CSS.escape(key)}"]`)
-    : null;
+  const id = state.exclOpen;
+  const btn = id ? document.querySelector(`button[data-exclbtn="${CSS.escape(id)}"]`) : null;
 
-  // Open, but its button isn't on screen any more — a tab changed underneath
-  // it. Nothing to anchor to, so nothing to show.
-  if (!key || !btn) {
-    layer.innerHTML = "";
+  // Open, but its card isn't on screen any more — a tab changed underneath it.
+  if (!id || !btn) {
+    if (layer.firstElementChild?.matches(".excl-modal")) layer.innerHTML = "";
+    document.documentElement.classList.remove("perm-modal-open");
     state.exclOpen = null;
     return;
   }
 
-  layer.innerHTML = `<div class="excl-pop" id="exclPop">${exclPopHtml(key)}</div>`;
-  positionExclPop();
-}
+  const focused = document.activeElement?.closest?.("#popLayer [data-focuskey]");
+  const focusKey = focused?.dataset.focuskey;
+  const caret = focused && "selectionStart" in focused ? [focused.selectionStart, focused.selectionEnd] : null;
+  const scrolls = [...layer.querySelectorAll("[data-excllist]")].map(el => [el.dataset.excllist, el.scrollTop]);
+  const bodyTop = layer.querySelector(".excl-body")?.scrollTop ?? 0;
 
-/** Under the button, nudged back on screen at either edge, flipped up if it won't fit below. */
-function positionExclPop() {
-  const pop = document.getElementById("exclPop");
-  const key = state.exclOpen;
-  const btn = key && document.querySelector(`button[data-exclbtn="${CSS.escape(key)}"]`);
-  if (!pop || !btn) return;
+  layer.innerHTML = exclModalHtml(id, MODULES[id]?.label ?? "This card");
+  document.documentElement.classList.add("perm-modal-open");
 
-  const r = btn.getBoundingClientRect();
-  const { offsetWidth: w, offsetHeight: h } = pop;
-  const gap = 4, edge = 8;
-
-  const left = Math.max(edge, Math.min(r.left, window.innerWidth - w - edge));
-  const below = r.bottom + gap;
-  const top = below + h > window.innerHeight - edge && r.top - gap - h > edge
-    ? r.top - gap - h
-    : below;
-
-  pop.style.left = `${Math.round(left)}px`;
-  pop.style.top = `${Math.round(top)}px`;
+  for (const [key, top] of scrolls) {
+    const el = layer.querySelector(`[data-excllist="${CSS.escape(key)}"]`);
+    if (el) el.scrollTop = top;
+  }
+  const body = layer.querySelector(".excl-body");
+  if (body) body.scrollTop = bodyTop;
+  if (focusKey) {
+    const el = layer.querySelector(`[data-focuskey="${CSS.escape(focusKey)}"]`);
+    el?.focus();
+    if (el && caret) try { el.setSelectionRange(...caret); } catch { /* not a text field */ }
+  }
 }
 
 function viewerSubject() {
@@ -975,8 +969,8 @@ function render() {
   syncReleases(state.page === "releases");
   syncWebhook(state.page === "webhook");
 
-  // After the view, never before: the popup is positioned against a button
-  // that only exists once the cards have been written out.
+  // After the view, never before: the modal closes itself if its card's
+  // button didn't make it into the new view.
   renderExclPop();
 }
 
@@ -1232,7 +1226,6 @@ export {
   // "nothing named that" line used to appear for any subject without a payload,
   // and a subject in flight is now exactly that.
   pickerHtml,
-  positionExclPop,
   render,
   renderMeta,
   tierCounts,

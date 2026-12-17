@@ -1287,6 +1287,20 @@ skip release r  if  ∃ tag_commits t for r with
 A tag with no recorded commit, a repo with no `commits_since`, or a tag older
 than it counts as before.
 
+**Custom exclusions.** Applied on the page, after the Worker. Each row carries
+the PRs whose merge commit is in the counted range:
+
+```
+prs          = { number, title, author } for p where p.merge_commit_sha = c.sha
+unmatchedPr  = ∃ counted commit c with via_pr(c) = 1 and no such p
+match(rule, pr) = (rule.author = '' or lower(pr.author) = lower(rule.author))
+              and (rule.title  = '' or lower(rule.title) ⊂ lower(pr.title))
+hide row  if  not unmatchedPr  and  |prs| > 0  and  ∀ pr ∈ prs: ∃ rule matching pr
+```
+
+`commitsAhead` is unchanged by rules. A row without `prs` (static build) is never
+hidden by a rule.
+
 ### Predicted release tag
 
 On screen: *Release all* dialog, *Releases & Tags*, *New tag*, *Bump*, *learned*, *Predictions kept as-is*

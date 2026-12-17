@@ -1267,20 +1267,46 @@ own release.
 
 ### Exclusions
 
-Each card carries its own filters, as buttons in its own header:
+Each card has one **Exclusions** button at the right edge of its header. It
+opens a modal listing everything hidden **from that card only**:
 
-| Card | Buttons |
-| --- | --- |
-| Approved, not merged | Repos, Labels |
-| By label | Repos, Labels |
-| Needs a release | Repos |
-| Changes requested | Repos |
-| Updates | Repos |
+| Card | Repos | Labels | Custom |
+| --- | --- | --- | --- |
+| Approved, not merged | ✓ | ✓ | ✓ |
+| By label | ✓ | ✓ | ✓ |
+| Needs a release | ✓ | | ✓ |
+| Changes requested | ✓ | | ✓ |
+| Updates | ✓ | | |
 
-Each opens a searchable checklist of things to hide **from that card only**.
-Needs a release is repo-level data with no labels on it, and Changes requested
-is a list you want to read whole — the only thing worth hiding there is a repo
-that isn't yours.
+Repo and label lists sit side by side, each with its own search and Clear, and
+the custom rules sit under them. The button's badge counts everything the card
+hides. Needs a release is repo-level data with no labels on it, and Changes
+requested is a list you want to read whole. Updates lists repos, not PRs, so it
+has no custom rules.
+
+#### Custom exclusions
+
+A rule is an author, a word in the title, or both. A PR matches when its author
+is that login and its title contains that text, both compared case-insensitively.
+A rule with one box empty matches on the other alone, and the text matches
+anywhere in the title, so "workflow" also catches "Workflows".
+
+On the PR cards a matching PR is hidden. On **Needs a release** a matching PR
+stops counting as a reason to release, so a repo drops off only when every PR
+merged since its last release matches. The repo stays if:
+
+- any unreleased PR doesn't match, or
+- a commit came through a PR the store can't name (a rebase merge, or the
+  branch commits of a merge commit). Squash merges are always named.
+
+That's how a batch of housekeeping PRs can go in without flagging their repos,
+e.g. a rule for author `UltraProdigy` and word `workflow`. Rules stay until
+someone removes them.
+
+The Worker sends what the rules need with each Needs a release row: `prs`
+(number, title and author of each PR merged since the release) and
+`unmatchedPr`. A row from the static build has no `prs`, so rules never hide it.
+The rules themselves are applied on the page, like the repo lists.
 
 **Per card rather than per page.** The cards ask different questions, and
 the same repo can be noise in one and the point of another: nobody here cuts
@@ -1298,17 +1324,20 @@ no badge.
 
 **The lists are shared by every admin.** Hiding a repo or label hides it for
 everyone, not just in your browser. They're kept in D1's `meta` table under
-`dream_filters` as `{ <card>: { repos, labels } }`, read with `GET
+`dream_filters` as `{ <card>: { repos, labels, custom } }`, read with `GET
 /api/dream/filters` when an admin loads the page and changed one tick at a time
-with `POST /api/dream/filters` (`{ panel, kind, name, on }`, or `{ panel, kind,
-clear: true }`). Both are admin-only and the POST is same-origin only.
+with `POST /api/dream/filters` (`{ panel, kind, name, on }`, `{ panel, kind:
+"custom", rule: { author, title }, on }`, or `{ panel, kind, clear: true }`).
+Both are admin-only and the POST is same-origin only. A rule is trimmed, loses
+a leading `@`, and is refused if both parts are empty; adding one that differs
+only in case does nothing.
 
 Each change is a single add, remove or clear rather than a whole list, so two
 admins ticking different boxes at once both land. The Worker applies it to the
 stored value and writes it back only if nobody else wrote in between, retrying
 up to five times. The page updates straight away and then takes the Worker's
 copy. If the save fails it reloads the shared list and says so at the top of the
-popup.
+modal.
 
 Each change also stamps `dream_filters_at`, which `/api/version` returns as
 `filtersAt`. Open pages already poll that every minute, so another admin's
@@ -1350,22 +1379,19 @@ right now" is the first question it has to answer, and it shouldn't require
 scrolling an alphabetical list to audit. The full name is on each row's `title`,
 since the visible one ellipsises.
 
-**Clear** empties the list, for everyone. It's scoped to the button you opened,
-so clearing Approved's repos can't silently un-hide its labels or touch the card
-next to it. There's no Reset, since there are no defaults to go back to.
+**Clear** empties one list, for everyone. Each list and the rules have their
+own, so clearing Approved's repos can't silently un-hide its labels, drop its
+rules or touch the card next to it. There's no Reset, since there are no
+defaults to go back to.
 
-#### The popup is drawn outside the card
+#### The modal is drawn outside the card
 
-One popup exists at a time, rendered into `#popLayer` at the end of `<body>` and
-positioned by script against the button that opened it. It can't live inside the
-card header where its button is: a card is `overflow: hidden` so its table can
-have rounded corners, and it's a `container-type: inline-size` query container so
-its KPI strips size against the card rather than the viewport. Between them, a
-popup drawn in the header is clipped at the header's bottom edge *and* positioned
-against the card, and no rule inside the card can undo either.
-
-It's repositioned on scroll and resize rather than closed, because scrolling the
-list scrolls the page underneath it once the list hits its end.
+The modal renders into `#popLayer` at the end of `<body>`, not inside the card:
+a card is `overflow: hidden` and a `container-type: inline-size` query
+container, and neither suits an overlay. Every page render rebuilds it, so the
+focused field, its caret and each list's scroll position are carried across.
+Escape, Close or a click on the backdrop closes it. The author box suggests
+logins seen on any Dream card.
 
 #### The option row
 

@@ -189,7 +189,11 @@ async function needsReleaseRows(db, offLine) {
               r.published_at      AS published_at,
               rel.prerelease      AS prerelease,
               COUNT(*)            AS commits_ahead,
-              MAX(${viaPullRequestSql("c", "p")}) AS has_pr
+              MAX(${viaPullRequestSql("c", "p")}) AS has_pr,
+              MAX(CASE WHEN p.number IS NULL THEN ${viaPullRequestSql("c", "p")} ELSE 0 END) AS unmatched_pr,
+              json_group_array(CASE WHEN p.number IS NOT NULL
+                                    THEN json_object('number', p.number, 'title', p.title, 'author', p.author)
+                               END) AS prs
          FROM commits c
          JOIN live l     ON l.name = c.repo
          JOIN latest r   ON r.repo = c.repo AND r.rn = 1
@@ -227,8 +231,26 @@ function shapeNeedsRelease(results, now) {
       commitsAhead: r.commits_ahead,
       commitsAheadApprox: truncated,
       daysSinceRelease: days(now, r.published_at),
+      prs: unreleasedPrs(r.prs),
+      unmatchedPr: Boolean(r.unmatched_pr),
     };
   });
+}
+
+// What the page's custom exclusions test. `unmatchedPr` is a commit that came
+// through a PR the store can't name (a rebase or merge-commit merge), so no
+// rule can rule it out.
+function unreleasedPrs(raw) {
+  let list;
+  try {
+    list = JSON.parse(raw || "[]");
+  } catch {
+    return [];
+  }
+  return list
+    .filter(Boolean)
+    .map((p) => ({ number: p.number, title: p.title ?? "", author: p.author ?? null }))
+    .sort((a, b) => a.number - b.number);
 }
 
 export const RELEASE_PANELS = { needsRelease };
