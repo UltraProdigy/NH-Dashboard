@@ -27,9 +27,15 @@ export function json(body, status = 200) {
 
 const ADMIN_STAMPS = ["build_updates_at", "dream_filters_at", "team_exclusions_at"];
 
+// The main dashboard always passes `only`; scopedDb throws if it isn't a list.
+const dbFor = (env, opts) => ("only" in opts ? scopedDb(env.DB, env, { only: opts.only }) : scopedDb(env.DB, env));
+
+// Versioned, but read by the Queries pages rather than served as live panels.
+const QUERY_ROWS = ["drilldown", "facets"];
+
 const rowName = (name, view) => {
   if (!view) return name;
-  if (!VERSIONED_PANELS.includes(name)) throw new Error(`${name} has no versions`);
+  if (!VERSIONED_PANELS.includes(name) && !QUERY_ROWS.includes(name)) throw new Error(`${name} has no versions`);
   return `${name}@${view}`;
 };
 
@@ -164,8 +170,8 @@ export async function handleHealth(env) {
  * and "the database did not answer" are the two things a search must never
  * confuse, and an empty array would say the first while meaning the second.
  */
-export async function handleSearch(env, url) {
-  const db = scopedDb(env.DB, env);
+export async function handleSearch(env, url, scope = {}) {
+  const db = dbFor(env, scope);
   const opts = parseSearch(url.searchParams);
 
   try {
@@ -183,17 +189,18 @@ export async function handleSearch(env, url) {
  * query reads ~382k rows per Find visit. Falls back to it when there is no
  * cached row yet.
  */
-export async function handleFacets(env) {
+export async function handleFacets(env, opts = {}) {
+  const { view } = opts;
   try {
-    const row = await env.DB.prepare(
-      "SELECT json, computed_at FROM panel_cache WHERE name = 'facets'",
-    ).first();
+    const row = view
+      ? (await cachedRows(env, ["facets"], view)).get("facets")
+      : await env.DB.prepare("SELECT json, computed_at FROM panel_cache WHERE name = 'facets'").first();
     if (row) {
       return new Response(row.json, {
         headers: { ...JSON_HEADERS, "x-computed-at": row.computed_at },
       });
     }
-    return json(await facets(scopedDb(env.DB, env)));
+    return json(await facets(dbFor(env, opts)));
   } catch (err) {
     console.log(JSON.stringify({ at: "facets", error: String(err) }));
     return json({ error: "facets failed" }, 503);
@@ -239,12 +246,13 @@ export async function handlePanel(env, name, { view } = {}) {
  * is a stale bookmark or a typed URL, and an empty record renders as a person
  * who has done nothing rather than as a person who is not there.
  */
-export async function handleSubject(env, ctx, kind, id) {
-  const db = scopedDb(env.DB, env);
+export async function handleSubject(env, ctx, kind, id, opts = {}) {
+  const db = dbFor(env, opts);
+  const { view } = opts;
 
   let result;
   try {
-    result = await subject(env, db, kind, id);
+    result = await subject(env, db, kind, id, Date.now(), view ? `${id}@${view}` : id);
   } catch (err) {
     console.log(JSON.stringify({ at: "subject", kind, id, error: String(err) }));
     return json({ error: "could not compute subject" }, 500);

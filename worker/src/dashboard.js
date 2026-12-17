@@ -5,13 +5,14 @@
  *
  * Every panel comes from a version, under the plain name: `<row>@public` for the
  * public tier, and the viewer's own access set for anyone signed in, falling back
- * to `@public` until that set's rows exist. Admin panels, panels without
- * versions, search, drilldowns and every admin route are a 404. This Worker
+ * to `@public` until that set's rows exist. Search and the drilldowns are for
+ * signed-in members only and see the public repos plus their own set's. Admin
+ * panels, panels without versions and every admin route are a 404. This Worker
  * binds D1 and the static files only: no GitHub App key, no Permissions object,
  * nothing that can change the org or read a private repo.
  */
 
-import { handleDashboard, handlePanel, handleVersion, json } from "./reads.js";
+import { handleDashboard, handleFacets, handlePanel, handleSearch, handleSubject, handleVersion, json } from "./reads.js";
 import { edgeCached } from "./edge-cache.js";
 import { clearSession, handleAuth, viewerOf } from "./auth.js";
 import { panelsFor } from "../../web/js/roles.js";
@@ -38,8 +39,41 @@ const shared = (viewer, env, ctx, url, key, build) =>
   viewer.tier === PUBLIC ? versioned(env, ctx, url, key, build) : build();
 
 // The set key only ever comes from the session's join, never the request.
-const viewOf = (viewer) =>
-  viewer.tier !== PUBLIC && SET_KEY.test(viewer.setKey ?? "") ? [viewer.setKey, PUBLIC] : PUBLIC;
+const setOf = (viewer) => (viewer.tier !== PUBLIC && SET_KEY.test(viewer.setKey ?? "") ? viewer.setKey : PUBLIC);
+const viewOf = (viewer) => (setOf(viewer) === PUBLIC ? PUBLIC : [setOf(viewer), PUBLIC]);
+
+const notFound = () => json({ error: "not found" }, 404);
+const MEMBER_TIERS = ["member", "developer"];
+
+let allowlists = new Map();
+export function resetAllowlists() {
+  allowlists = new Map();
+}
+
+// The repos a member's queries may see: the snapshot's public repos plus their
+// set's own. Kept a minute per isolate. No public list means no queries.
+async function allowlistOf(env, viewer, now = Date.now()) {
+  const key = setOf(viewer);
+  const hit = allowlists.get(key);
+  if (hit && now >= hit.at && now - hit.at < 60_000) return hit.repos;
+  const [pub, set] = await Promise.all([
+    env.DB.prepare("SELECT value FROM meta WHERE key = 'public_repos'").first(),
+    key === PUBLIC ? null : env.DB.prepare("SELECT repos FROM access_sets WHERE key = ?").bind(key).first(),
+  ]);
+  const publicRepos = JSON.parse(pub?.value ?? "null");
+  if (!Array.isArray(publicRepos) || !publicRepos.length) throw new Error("no public repo list");
+  const repos = [...new Set([...publicRepos, ...(set ? JSON.parse(set.repos) : [])])].sort();
+  allowlists.set(key, { at: now, repos });
+  return repos;
+}
+
+// Signed-in members and developers only; anyone else gets a 404.
+const members = (run) => ({
+  viewer: true,
+  run: (env, ctx, url, viewer) => (MEMBER_TIERS.includes(viewer.tier) ? run(env, ctx, url, viewer) : notFound()),
+});
+
+const SUBJECT = { contributor: "contributors", repo: "repos" };
 
 function whoami(viewer, env) {
   const res = json({
@@ -66,6 +100,29 @@ function resolve(path) {
         shared(viewer, env, ctx, url, "public/dashboard", () => handleDashboard(env, viewer.tier, { view: viewOf(viewer) })),
     };
   }
+  if (path === "/api/search") {
+    return members(async (env, ctx, url, viewer) => handleSearch(env, url, { only: await allowlistOf(env, viewer) }));
+  }
+  if (path === "/api/search/facets") {
+    return members(async (env, ctx, url, viewer) =>
+      handleFacets(env, { view: viewOf(viewer), only: await allowlistOf(env, viewer) }));
+  }
+  if (path === "/api/panel/drilldown") {
+    return members((env, ctx, url, viewer) => handlePanel(env, "drilldown", { view: viewOf(viewer) }));
+  }
+  const drill = path.match(/^\/api\/(contributor|repo)\/(.+)$/);
+  if (drill) {
+    return members(async (env, ctx, url, viewer) => {
+      let id;
+      try {
+        id = decodeURIComponent(drill[2]);
+      } catch {
+        return notFound();
+      }
+      if (id.includes("@")) return notFound();
+      return handleSubject(env, ctx, SUBJECT[drill[1]], id, { only: await allowlistOf(env, viewer), view: setOf(viewer) });
+    });
+  }
   const name = path.match(/^\/api\/panel\/([a-z][a-z0-9]*)$/i)?.[1];
   if (name && panelsFor(PUBLIC).includes(name)) {
     return {
@@ -73,7 +130,7 @@ function resolve(path) {
       run: (env, ctx, url, viewer) =>
         panelsFor(viewer.tier, { scoped: true }).includes(name)
           ? shared(viewer, env, ctx, url, `public/panel/${name}`, () => handlePanel(env, name, { view: viewOf(viewer) }))
-          : json({ error: "not found" }, 404),
+          : notFound(),
     };
   }
   return null;
@@ -84,7 +141,7 @@ export async function handleDashboardSite(request, env, ctx, opts = {}) {
   if (url.pathname.startsWith("/auth/")) return handleAuth(request, env, ctx, opts);
   if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
   const route = resolve(url.pathname);
-  if (!route) return json({ error: "not found" }, 404);
+  if (!route) return notFound();
   if (request.method !== "GET") return json({ error: "GET only" }, 405);
   try {
     const viewer = route.viewer ? await viewerOf(request, env, opts.now) : null;

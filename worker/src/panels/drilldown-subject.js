@@ -57,7 +57,9 @@ async function compute(db, kind, id, now) {
  * it to `waitUntil`, so a viewer never pays for the cache write and a failed
  * write costs a recomputation next time rather than an error now.
  */
-export async function subject(env, db, kind, id, now = Date.now()) {
+// `cacheKey` is the subject plus the viewer's access set on the main dashboard,
+// so people with different access never share a cached payload.
+export async function subject(env, db, kind, id, now = Date.now(), cacheKey = id) {
   const table = kind === "repos" ? "drilldown_repos" : "drilldown_contributors";
   const key = kind === "repos" ? "repo" : "login";
 
@@ -69,7 +71,7 @@ export async function subject(env, db, kind, id, now = Date.now()) {
   const cached = await env.DB.prepare(
     `SELECT payload, version FROM ${table} WHERE ${key} = ?`,
   )
-    .bind(id)
+    .bind(cacheKey)
     .first();
 
   if (cached && Number(cached.version) === version) {
@@ -93,7 +95,7 @@ export async function subject(env, db, kind, id, now = Date.now()) {
        ON CONFLICT(${key}) DO UPDATE SET payload = excluded.payload,
                                          version = excluded.version`,
   )
-    .bind(id, body, version)
+    .bind(cacheKey, body, version)
     .run();
 
   return { payload: body, version, hit: false, write };

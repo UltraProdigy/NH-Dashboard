@@ -571,12 +571,11 @@ rows, and they are harmless.
 `dashboard.gtnh.app` is the dashboard for everyone below admin, with no
 Cloudflare Access and so no seat limit. Its workers.dev address is off, since
 sign-in only works on the host the OAuth App's callback names. It serves the
-same `web/` pages as the
-admin Worker; the API answers per tier and the sidebar hides what the tier
-can't open. The plan is in the "Developer Login Plan" project doc. Built so
-far: the public tier, signing in, and each signed-in person's own panel
-versions. Signed-in members and developers still see only Org Analytics; their
-Queries and Dev Resources pages come next.
+same `web/` pages as the admin Worker; the API answers per tier and the sidebar
+hides what the tier can't open. The plan is in the "Developer Login Plan"
+project doc. Built so far: the public tier, signing in, each signed-in person's
+own panel versions, and Queries for signed-in members and developers. Dev
+Resources comes next.
 
 **What it serves.** Every read is a version (see **Access sets and panel
 versions**), answered under the plain name, so the page doesn't know which
@@ -594,10 +593,25 @@ full row:
 | `/api/version` | `version`, `checkedAt` and `behind` only, without the admin Worker's Updates, filter and exclusion stamps |
 | `/api/dashboard` | The public panels from the viewer's version |
 | `/api/panel/:name` | One of `panelsFor("public")` from the viewer's version |
+| `/api/search`, `/api/search/facets` | Members only. Search over their allowlist; facets from `facets@<key>`, else `facets@public`, else a live answer over the allowlist |
+| `/api/panel/drilldown` | Members only. The drilldown picker index from `drilldown@<key>`, else `drilldown@public` |
+| `/api/contributor/:login`, `/api/repo/:name` | Members only. One drilldown subject folded over their allowlist |
+
+**Member queries.** Search, live facets and drilldown subjects read the tables
+on the request, so they run on a `scopedDb` with an allowlist: the snapshot's
+public repos (`meta.public_repos`) plus the viewer's set from `access_sets`,
+cached a minute per isolate. A repo that isn't on the list, including one the
+snapshot doesn't name, is invisible, so a hidden repo's drilldown is a 404.
+Without the public list the query refuses (503) rather than running unscoped,
+and `scopedDb` throws if asked for an allowlist without a list of names. A
+subject is cached under `<id>@<key>` (`@public` for a member with no private
+repos), so people with different access never share a payload; an id with `@`
+in it is a 404. To the public tier, and to a signed-in ex-member, these routes
+are a 404; a POST to them is a 405, as on every known route.
 
 Everything else under `/api/` is a 404, for any method: admin panels, panels
-with no versions (`needsRelease`, `byLabel`, `ciHealth`), search, drilldowns
-and every admin route. The name regex doesn't accept `@`, so a version row
+with no versions (`needsRelease`, `byLabel`, `ciHealth`) and every admin
+route. The name regex doesn't accept `@`, so a version row
 can't be asked for by name, and nothing in the request picks the version.
 Without an `@public` row the panel is down, never the full row. Responses are
 `private, no-store` with no CORS header.
@@ -667,6 +681,7 @@ tier can't open and every card whose `reads` names a panel it can't read. For
 the public tier that leaves Org Analytics without the CI card on Org Overview
 and Label mix and Actions load on PR Analytics. Without the drilldown pages,
 contributor and repo names link to GitHub instead. **Sign out** is removed.
+Signed-in members and developers also get Queries.
 
 **Edge cache.** Public answers go through the Cache API (`edge-cache.js`), so
 most anonymous views never reach D1. Only the public tier is answered from it;
@@ -688,7 +703,11 @@ reused logins, each tier (hiatus as member, admin as developer), expired and
 forged sessions, an ex-member and a tier drop on the next request, a stale
 snapshot, sign-out's `Origin` check, the session housekeeping, and which version
 a signed-in person reads: their own set's, `@public` for a set with no rows yet
-or a key that isn't one, and never the full row.
+or a key that isn't one, and never the full row. It also covers member queries:
+search, facets, the drilldown index and subjects see the public repos plus the
+viewer's own and nothing else, hidden repos are 404s, two sets never share a
+cached subject, a missing public list refuses, and all of it is a 404 without a
+session.
 
 ### Folded panels
 

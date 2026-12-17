@@ -7,7 +7,8 @@
 
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
-import { handleDashboardSite } from "../src/dashboard.js";
+import { handleDashboardSite, resetAllowlists } from "../src/dashboard.js";
+import { scopedDb } from "../src/scope.js";
 import { resetAuth, sessionId } from "../src/auth.js";
 import { accessSets, storeAccess } from "../src/access-sets.js";
 import { ADMIN_PANELS, LIVE_PANELS, panelsFor } from "../../web/js/roles.js";
@@ -23,6 +24,7 @@ const CID = "Ov23liTestClientId";
 const SECRET = "test-client-secret";
 const T0 = Date.parse("2026-12-04T12:00:00Z");
 const PRIVATE = "Secret-Repo";
+const HIDDEN = "Hidden-Repo";
 
 const db = new DatabaseSync(":memory:");
 db.exec(readFileSync(new URL("../schema.sql", import.meta.url), "utf8"));
@@ -62,7 +64,11 @@ const snapshot = () => ({
     11: { id: 11, slug: "admin", name: "Admin", parent: null, members: { boss: "maintainer" }, repos: {} },
     12: { id: 12, slug: "developers-on-hiatus", name: "Developers on Hiatus", parent: null, members: { away: "member" }, repos: { 2: "read" } },
   },
-  repos: { 1: repo(1, "Public-Repo", "public"), 2: repo(2, PRIVATE, "private", { collaborators: { outsider: "read" } }) },
+  repos: {
+    1: repo(1, "Public-Repo", "public"),
+    2: repo(2, PRIVATE, "private", { collaborators: { outsider: "read" } }),
+    3: repo(3, HIDDEN, "private"),
+  },
 });
 let hash = null;
 async function sync(snap) {
@@ -285,10 +291,83 @@ console.log("\nwhat a signed-in tier reads\n");
     const a = await call(`/api/panel/${name}`, { cookie: dev });
     check(`${name} is still a 404 for a developer`, a.status === 404 && !a.text.includes(PRIVATE));
   }
-  check("search is still a 404 for a developer", (await call("/api/search?q=x", { cookie: dev })).status === 404);
   const anon = await call("/api/panel/analytics");
   check("the public tier still uses the edge cache", anon.headers.get("x-edge-cache") === "miss" && [...store.keys()].some((k) => k.endsWith("/public/panel/analytics/v3")));
   globalThis.caches = undefined;
+}
+
+console.log("\nwhat signed-in members can query\n");
+{
+  const day = "2026-12-01T00:00:00Z";
+  const pr = db.prepare("INSERT INTO pull_requests (repo, number, title, author, created_at, updated_at, merged_at, state) VALUES (?, ?, ?, 'dev', ?, ?, ?, 'MERGED')");
+  const issue = db.prepare("INSERT INTO issues (repo, number, title, author, created_at, updated_at, state) VALUES (?, ?, ?, 'dev', ?, ?, 'OPEN')");
+  const NOT_IN_SNAPSHOT = "Gone-Repo";
+  for (const [i, name] of ["Public-Repo", PRIVATE, HIDDEN, NOT_IN_SNAPSHOT].entries()) {
+    pr.run(name, 10 + i, `needle pr in ${name}`, day, day, day);
+    issue.run(name, 20 + i, `needle issue in ${name}`, day, day);
+  }
+  const devSet = db.prepare("SELECT set_key FROM member_access WHERE login = 'dev'").get().set_key;
+  const plainCookie = (await signIn("code-plain")).cookie;
+  const names = (text) => ["Public-Repo", PRIVATE, HIDDEN, NOT_IN_SNAPSHOT].filter((n) => text.includes(n));
+
+  const anon = await call("/api/search?q=needle");
+  check("search is a 404 without a session", anon.status === 404 && !anon.text.includes("needle"));
+  const s = await call("/api/search?q=needle", { cookie: dev });
+  check("a developer's search sees the public repos and their own private ones", s.status === 200 && names(s.text).join() === `Public-Repo,${PRIVATE}`, names(s.text).join());
+  const sp = await call("/api/search?q=needle", { cookie: plainCookie });
+  check("a member with no private repos sees only the public ones", sp.status === 200 && names(sp.text).join() === "Public-Repo", names(sp.text).join());
+  const byRepo = await call(`/api/search?q=needle&repo=${HIDDEN}`, { cookie: dev });
+  check("filtering by a hidden repo finds nothing", byRepo.status === 200 && !names(byRepo.text).length, byRepo.text.slice(0, 200));
+  check("search answers aren't cached anywhere", s.headers.get("cache-control") === "private, no-store" && !s.headers.has("x-edge-cache"));
+
+  check("the drilldown index is a 404 without a session", (await call("/api/panel/drilldown")).status === 404);
+  put.run(`drilldown@public`, JSON.stringify({ view: "public" }), "x");
+  put.run("drilldown", JSON.stringify({ view: "full", repos: [HIDDEN] }), "x");
+  const idxEarly = await call("/api/panel/drilldown", { cookie: dev });
+  check("before their set's index exists a developer gets the public one, never the full one", idxEarly.body?.view === "public");
+  put.run(`drilldown@${devSet}`, JSON.stringify({ view: devSet }), "x");
+  check("then their own", (await call("/api/panel/drilldown", { cookie: dev })).body?.view === devSet);
+
+  put.run("facets", JSON.stringify({ view: "full", repos: [HIDDEN] }), "x");
+  put.run(`facets@${devSet}`, JSON.stringify({ view: devSet }), "x");
+  check("facets come from their own set", (await call("/api/search/facets", { cookie: dev })).body?.view === devSet);
+  const fp = await call("/api/search/facets", { cookie: plainCookie });
+  check("a member whose set has no facets row gets a live answer, scoped", fp.status === 200 && !fp.text.includes(HIDDEN) && !fp.text.includes(PRIVATE) && fp.text.includes("Public-Repo"), fp.text.slice(0, 200));
+  check("facets are a 404 without a session", (await call("/api/search/facets")).status === 404);
+
+  const hidden = await call(`/api/repo/${HIDDEN}`, { cookie: dev });
+  check("a repo they can't see on GitHub is a 404", hidden.status === 404 && !hidden.text.includes("needle"));
+  check("so is one the snapshot doesn't list", (await call(`/api/repo/${NOT_IN_SNAPSHOT}`, { cookie: dev })).status === 404);
+  const own = await call(`/api/repo/${PRIVATE}`, { cookie: dev });
+  check("their own private repo opens", own.status === 200 && own.text.includes("needle"), `${own.status} ${own.text.slice(0, 120)}`);
+  check("but not for a member without it", (await call(`/api/repo/${PRIVATE}`, { cookie: plainCookie })).status === 404);
+  const me = await call("/api/contributor/dev", { cookie: dev });
+  check("a contributor shows only repos the viewer can see", me.status === 200 && names(me.text).join() === `Public-Repo,${PRIVATE}`, names(me.text).join());
+  const mePlain = await call("/api/contributor/dev", { cookie: plainCookie });
+  check("and a member with no private repos gets their own narrower copy", mePlain.status === 200 && names(mePlain.text).join() === "Public-Repo", names(mePlain.text).join());
+  const keys = db.prepare("SELECT login FROM drilldown_contributors ORDER BY login").all().map((r) => r.login);
+  check("two sets never share a cached subject", keys.includes(`dev@${devSet}`) && keys.includes("dev@public") && !keys.includes("dev"), keys.join());
+  check("a subject asked for with an @ is a 404", (await call(`/api/contributor/dev@${devSet}`, { cookie: plainCookie })).status === 404);
+  check("drilldowns are a 404 without a session", (await call("/api/contributor/dev")).status === 404);
+
+  db.prepare("UPDATE member_access SET set_key = ? WHERE login = 'dev'").run("../" + devSet);
+  resetAllowlists();
+  const odd = await call("/api/search?q=needle", { cookie: dev });
+  check("a set key that isn't one gets the public repos only", odd.status === 200 && names(odd.text).join() === "Public-Repo", names(odd.text).join());
+  db.prepare("UPDATE member_access SET set_key = ? WHERE login = 'dev'").run(devSet);
+
+  const list = db.prepare("SELECT value FROM meta WHERE key = 'public_repos'").get().value;
+  db.prepare("DELETE FROM meta WHERE key = 'public_repos'").run();
+  resetAllowlists();
+  const noList = await call("/api/search?q=needle", { cookie: dev });
+  check("without the public repo list, queries refuse rather than run unscoped", noList.status === 503 && !noList.text.includes("needle"), `${noList.status}`);
+  check("and so do drilldowns", (await call(`/api/repo/Public-Repo`, { cookie: dev })).status === 503);
+  db.prepare("INSERT INTO meta (key, value) VALUES ('public_repos', ?)").run(list);
+  resetAllowlists();
+
+  const thrown = (opts) => { try { scopedDb(d1, {}, opts); return false; } catch { return true; } };
+  check("scopedDb refuses an allowlist that isn't a list of names", thrown({ only: undefined }) && thrown({ only: [] }) && thrown({ only: "Public-Repo" }) && thrown({ only: [""] }));
+  check("and without one it leaves the handle alone", scopedDb(d1, {}) === d1);
 }
 
 console.log("\nsessions that don't count\n");
@@ -389,7 +468,8 @@ console.log("\nthe sidebar for signed-in tiers\n");
   const { MODULES } = await import("../../web/js/modules/index.js");
   const panels = panelsFor("developer", { scoped: true });
   restrictTo("developer", (id) => !LIVE_PANELS.includes(MODULES[id]?.reads) || panels.includes(MODULES[id]?.reads), { scoped: true });
-  check("a developer on the main Worker sees only Org Analytics until the queries are built", PAGES.length > 0 && PAGES.every((p) => p.section === "Org Analytics"), PAGES.map((p) => p.section).join());
+  const sections = [...new Set(PAGES.map((p) => p.section))];
+  check("a developer on the main Worker sees Org Analytics and Queries", sections.join() === "Org Analytics,Queries", sections.join());
 }
 
 console.log(`\n${pass} passed, ${fail} failed\n`);

@@ -247,8 +247,8 @@ const pageBySlug = (seg) =>
   null;
 
 const SECTIONS = { public: [ANALYTICS], member: [ANALYTICS, QUERIES], developer: [ANALYTICS, QUERIES] };
-// The main Worker, until its member queries exist.
-const SCOPED_SECTIONS = { public: [ANALYTICS], member: [ANALYTICS], developer: [ANALYTICS] };
+// The main Worker.
+const SCOPED_SECTIONS = { public: [ANALYTICS], member: [ANALYTICS, QUERIES], developer: [ANALYTICS, QUERIES] };
 
 /**
  * Drops the pages a tier can't open, and the cards whose panel it can't read

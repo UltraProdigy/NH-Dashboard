@@ -1,7 +1,8 @@
 /**
  * The main `dashboard` Worker, public tier: it serves only `<row>@public`
  * versions under the plain names, never a full or per-set row, refuses admin
- * panels and routes with a 404, and keeps admin-only stamps out of /api/version.
+ * panels and routes and the members-only queries with a 404, and keeps
+ * admin-only stamps out of /api/version.
  *
  *   node --experimental-sqlite worker/test/dashboard.test.js
  */
@@ -137,14 +138,19 @@ console.log("\nrefused\n");
     "/api/recompute", "/api/recompute?force=1", "/api/verify", "/api/daily", "/api/releases/repos", "/api/releases/run",
     "/api/dream/filters", "/api/updates", "/api/updates/prs", "/api/webhook", "/api/webhook/rules", "/api/properties",
     "/api/properties/apply", "/api/teams", "/api/teams/exclusions", "/api/permissions", "/api/permissions/apply",
-    "/api/permissions/jobs", "/api/logs", "/api/search?q=x", "/api/search/facets", "/api/contributor/Dream-Master",
-    "/api/repo/" + SECRET, "/api/health", "/api/nothing", "/api/",
+    "/api/permissions/jobs", "/api/logs", "/api/health", "/api/nothing", "/api/",
   ];
   for (const path of routes) {
     for (const method of ["GET", "POST"]) {
       const r = await call(path, { method, headers: { origin: "https://dashboard.gtnh.workers.dev" } });
       check(`${method} ${path} is a 404`, r.status === 404 && !r.text.includes(SECRET) && clean(r), r.status);
     }
+  }
+  for (const path of ["/api/search?q=x", "/api/search/facets", "/api/panel/drilldown", "/api/contributor/Dream-Master", "/api/repo/" + SECRET]) {
+    const r = await call(path);
+    check(`members-only ${path} is a 404 to the public`, r.status === 404 && !r.text.includes(SECRET) && clean(r), r.status);
+    const p = await call(path, { method: "POST" });
+    check(`and a POST to it is a 405`, p.status === 405 && !p.text.includes(SECRET), p.status);
   }
   const p = await call("/api/dashboard", { method: "POST" });
   check("a POST to a public route is a 405", p.status === 405, p.status);
