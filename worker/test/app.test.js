@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { handleApp } from "../src/app.js";
 import { resetAccessKeys } from "../src/access.js";
 import { isAdminTeam, resetRoles } from "../src/roles.js";
-import { ADMIN_PANELS, LIVE_PANELS } from "../../web/js/roles.js";
+import { ADMIN_PANELS, LIVE_PANELS, VERSIONED_PANELS, panelsFor } from "../../web/js/roles.js";
 
 let pass = 0, fail = 0;
 const check = (n, ok, d = "") => {
@@ -546,6 +546,51 @@ console.log("\nthe webhook Worker serves no data\n");
   check("and can't be made to recompute", res.status === 404, res.status);
   const vres = await hook.fetch(new Request("https://nh-dashboard.gtnh.workers.dev/api/verify", { method: "POST" }), ENV, { waitUntil() {} });
   check("or to verify", vres.status === 404, vres.status);
+}
+
+console.log("\nviewing as another tier\n");
+{
+  const DEV_SET = "abcdefabcdef";
+  const OTHER_SET = "123456123456";
+  db.prepare("INSERT INTO access_sets (key, repos) VALUES (?, ?), (?, ?), ('public', '[]')").run(DEV_SET, '["Secret-A"]', OTHER_SET, '["Secret-A","Secret-B"]');
+  const ma = db.prepare("INSERT INTO member_access (login, set_key, user_id, tier) VALUES (?, ?, ?, ?)");
+  ma.run("d1", DEV_SET, 1, "developer");
+  ma.run("d2", DEV_SET, 2, "developer");
+  ma.run("d3", OTHER_SET, 3, "developer");
+  ma.run("m1", "public", 4, "member");
+  for (const name of VERSIONED_PANELS) {
+    put.run(`${name}@public`, JSON.stringify({ view: "public" }), "x");
+    put.run(`${name}@${DEV_SET}`, JSON.stringify({ view: DEV_SET }), "x");
+    put.run(`${name}@${OTHER_SET}`, JSON.stringify({ view: OTHER_SET }), "x");
+  }
+  const as = (tier) => ({ cookie: `__Host-view-as=${tier}` });
+
+  const plain = await call("/api/whoami", { sub: "admin-user" });
+  check("an admin is told they can switch", plain.body?.viewingAs?.tier === "admin" && plain.body.role === "admin");
+  check("a member isn't", (await call("/api/whoami", { sub: "member-user" })).body?.viewingAs === undefined);
+
+  const w = await call("/api/whoami", { sub: "admin-user", headers: as("developer") });
+  check("viewing as a developer answers as the main dashboard would", w.body?.role === "developer" && w.body.scoped === true && w.body.signedIn === true);
+  check("with the set most developers have", w.body?.viewingAs?.tier === "developer" && w.body.viewingAs.people === 2 && w.body.viewingAs.privateRepos === 1, JSON.stringify(w.body?.viewingAs));
+  const dash = await call("/api/dashboard", { sub: "admin-user", headers: as("developer") });
+  check("and its panels", dash.status === 200 && panelsFor("developer", { scoped: true }).every((n) => dash.body.panels[n]?.data?.view === DEV_SET) && !ADMIN_PANELS.some((n) => n in dash.body.panels));
+  check("admin pages are gone", (await call("/api/permissions", { sub: "admin-user", headers: as("developer") })).status === 404);
+  const rc = await call("/api/recompute", { sub: "admin-user", method: "POST", headers: { ...as("developer"), origin: "https://nh-dashboard-app.gtnh.workers.dev" } });
+  check("and nothing can be changed while viewing", rc.status === 404, rc.status);
+
+  const pub = await call("/api/dashboard", { sub: "admin-user", headers: as("public") });
+  check("viewing as the public reads the public versions", pub.status === 200 && panelsFor("public").every((n) => pub.body.panels[n]?.data?.view === "public"));
+  check("and has no search", (await call("/api/search?q=x", { sub: "admin-user", headers: as("public") })).status === 404);
+  const pw = await call("/api/whoami", { sub: "admin-user", headers: as("public") });
+  check("and is signed out", pw.body?.role === "public" && pw.body.signedIn === false);
+
+  const mem = await call("/api/panel/analytics", { sub: "admin-user", headers: as("member") });
+  check("viewing as a member uses the members' set", mem.body?.view === "public");
+
+  const ignored = await call("/api/whoami", { sub: "member-user", headers: as("public") });
+  check("a member's cookie is ignored", ignored.body?.role === "member" && ignored.body.viewingAs === undefined);
+  const odd = await call("/api/whoami", { sub: "admin-user", headers: as("admin-plus") });
+  check("an unknown tier is ignored", odd.body?.role === "admin" && odd.body.viewingAs?.tier === "admin");
 }
 
 resetAccessKeys();

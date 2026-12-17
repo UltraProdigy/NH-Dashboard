@@ -34,9 +34,9 @@ async function versioned(env, ctx, url, key, build) {
   return Number.isInteger(v) ? edgeCached(ctx, url.origin, `${key}/v${v}`, TTL.panels, build) : build();
 }
 
-// Only the public tier is ever answered from the edge cache.
+// Only the public tier is ever answered from the edge cache, and never a preview.
 const shared = (viewer, env, ctx, url, key, build) =>
-  viewer.tier === PUBLIC ? versioned(env, ctx, url, key, build) : build();
+  viewer.tier === PUBLIC && !viewer.preview ? versioned(env, ctx, url, key, build) : build();
 
 // The set key only ever comes from the session's join, never the request.
 const setOf = (viewer) => (viewer.tier !== PUBLIC && SET_KEY.test(viewer.setKey ?? "") ? viewer.setKey : PUBLIC);
@@ -136,21 +136,33 @@ function resolve(path) {
   return null;
 }
 
-export async function handleDashboardSite(request, env, ctx, opts = {}) {
+async function answer(request, env, ctx, viewerFor) {
   const url = new URL(request.url);
-  if (url.pathname.startsWith("/auth/")) return handleAuth(request, env, ctx, opts);
-  if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
   const route = resolve(url.pathname);
   if (!route) return notFound();
   if (request.method !== "GET") return json({ error: "GET only" }, 405);
   try {
-    const viewer = route.viewer ? await viewerOf(request, env, opts.now) : null;
+    const viewer = route.viewer ? await viewerFor() : null;
     return await route.run(env, ctx, url, viewer);
   } catch (err) {
     console.error(JSON.stringify({ at: "dashboard", path: url.pathname, error: String(err) }));
     return json({ error: "unavailable" }, 503);
   }
 }
+
+export async function handleDashboardSite(request, env, ctx, opts = {}) {
+  const url = new URL(request.url);
+  if (url.pathname.startsWith("/auth/")) return handleAuth(request, env, ctx, opts);
+  if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+  return answer(request, env, ctx, () => viewerOf(request, env, opts.now));
+}
+
+/**
+ * The admin Worker's "Viewing as": an /api/ request answered exactly as this
+ * Worker would answer `viewer`. Never edge-cached.
+ */
+export const answerAs = (request, env, ctx, viewer) =>
+  answer(request, env, ctx, async () => ({ ...viewer, preview: true }));
 
 export default {
   fetch: (request, env, ctx) => handleDashboardSite(request, env, ctx),

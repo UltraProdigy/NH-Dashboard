@@ -12,6 +12,7 @@ import { collapseBtn } from "./events.js";
 import { API, primeLive, setRole, startPolling } from "./live.js";
 import { onUpdatesChange } from "./updates.js";
 import { showAccount, takeSigninNote } from "./account.js";
+import { showViewAs } from "./view-as.js";
 
 if (localStorage.getItem("nh:collapsed") === "1") {
   document.body.classList.add("collapsed");
@@ -48,6 +49,7 @@ try {
   state.role = who.role;
   state.viewer = who.login;
   state.viewerGroups = Array.isArray(who.groups) ? who.groups : [];
+  if (who.viewingAs) showViewAs(who.viewingAs);
   if (!isAdmin(who.role) || who.scoped) {
     const opts = { scoped: Boolean(who.scoped) };
     const panels = panelsFor(who.role, opts);
@@ -56,7 +58,7 @@ try {
       return !LIVE_PANELS.includes(reads) || panels.includes(reads);
     }, opts);
     setRole(who.role, opts);
-    if (who.scoped) showAccount(who, signinNote);
+    if (who.scoped && !who.viewingAs) showAccount(who, signinNote);
     if (!PAGES.some((p) => p.id === state.page))
       state.page = (PAGES.find((p) => p.modules.length) ?? PAGES[0]).id;
   }

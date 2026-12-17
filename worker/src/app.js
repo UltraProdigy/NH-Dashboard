@@ -14,6 +14,7 @@
  */
 
 import { verifyAccess } from "./access.js";
+import { answerPreview, previewTier } from "./view-as.js";
 import { roleFor } from "./roles.js";
 import { recompute } from "./recompute.js";
 import { verifyDreamPanel } from "./verify.js";
@@ -313,6 +314,7 @@ async function route(request, env, ctx, url, who) {
       groups: who.groups,
       login: who.login ?? null,
       sessionExpires: who.identity.exp ? new Date(who.identity.exp * 1000).toISOString() : null,
+      ...(admin && { viewingAs: { tier: "admin" } }),
     });
   }
   if (path === "/api/logs") {
@@ -382,6 +384,8 @@ export async function handleApp(request, env, ctx, opts) {
     console.log(JSON.stringify({ at: "app", path: url.pathname, status: who.status, reason: who.reason }));
     return json({ error: who.status === 401 ? "login required" : "forbidden" }, who.status);
   }
+  const previewing = isAdmin(who.role) ? previewTier(request) : null;
+  if (previewing) return answerPreview(request, env, ctx, url, who, previewing);
   return route(request, env, ctx, url, who);
 }
 

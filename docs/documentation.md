@@ -709,6 +709,19 @@ viewer's own and nothing else, hidden repos are 404s, two sets never share a
 cached subject, a missing public list refuses, and all of it is a 404 without a
 session.
 
+**Viewing as.** On the admin dashboard, admins get a **Viewing as** switch in
+the top bar: Admin, Developer, Member, Public. Picking a tier sets the
+`__Host-view-as` cookie (session-long, `SameSite=Strict`) and reloads. While it
+is set, the admin Worker answers every `/api/` request through the main
+Worker's own routes (`answerAs` in `dashboard.js`, `view-as.js`), so the pages,
+cards and data are what that tier gets on `dashboard.gtnh.app`. Developer and
+Member use the access set most people on that tier have; the bar says how many
+private repos it holds and how many people share it. Nothing can be changed
+while viewing as another tier, since the main Worker has no write routes, and
+admin routes are 404s. The cookie is ignored for anyone who isn't an admin, and
+previews are never edge-cached. Pick **Admin** to go back. Tests are in
+`npm run test:app`.
+
 ### Folded panels
 
 A panel in `PANELS` with `fold` instead of `fn` doesn't query D1 itself. The
