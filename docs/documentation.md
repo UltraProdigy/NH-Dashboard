@@ -569,7 +569,9 @@ rows, and they are harmless.
 ### The main dashboard
 
 `dashboard.gtnh.app` is the dashboard for everyone below admin, with no
-Cloudflare Access and so no seat limit. It serves the same `web/` pages as the
+Cloudflare Access and so no seat limit. Its workers.dev address is off, since
+sign-in only works on the host the OAuth App's callback names. It serves the
+same `web/` pages as the
 admin Worker; the API answers per tier and the sidebar hides what the tier
 can't open. The plan is in the "Developer Login Plan" project doc. Built so
 far: the public tier, and signing in. Signed-in members and developers still
