@@ -1,7 +1,7 @@
 export const DREAM_EXCL_KINDS = {
   approvedUnmerged: ["repos", "labels", "custom"],
   changesRequested: ["repos", "custom"],
-  needsRelease: ["repos", "custom"],
+  needsRelease: ["repos", "directCommits", "custom"],
   byLabel: ["repos", "labels", "custom"],
   updates: ["repos"],
 };
@@ -45,7 +45,8 @@ export function normaliseFilters(raw) {
     out[panel] = { repos: [], labels: [], custom: [] };
     for (const kind of kinds) {
       const list = raw?.[panel]?.[kind];
-      if (kind === "custom") out[panel].custom = normaliseRules(list);
+      if (kind === "directCommits") out[panel].directCommits = list !== false;
+      else if (kind === "custom") out[panel].custom = normaliseRules(list);
       else if (Array.isArray(list)) out[panel][kind] = [...new Set(list.filter((x) => typeof x === "string" && x && x.length <= MAX_NAME))];
     }
   }
@@ -57,6 +58,7 @@ export function checkFilterOp(op) {
   if (!kinds || !kinds.includes(op.kind)) return "unknown card or filter";
   if (op.clear === true) return null;
   if (typeof op.on !== "boolean") return "on must be true or false";
+  if (op.kind === "directCommits") return null;
   if (op.kind === "custom") return normaliseRule(op.rule) ? null : "a rule needs an author, a title word, or both";
   if (typeof op.name !== "string" || !op.name || op.name.length > MAX_NAME) return "bad name";
   return null;
@@ -64,6 +66,10 @@ export function checkFilterOp(op) {
 
 export function applyFilterOp(filters, op) {
   const next = normaliseFilters(filters);
+  if (op.kind === "directCommits") {
+    next[op.panel].directCommits = op.clear ? false : op.on;
+    return next;
+  }
   if (op.clear) {
     next[op.panel][op.kind] = [];
     return next;

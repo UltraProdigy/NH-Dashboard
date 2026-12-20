@@ -45,7 +45,7 @@ const splitKey = (key) => {
 function exclOf(panelId) {
   const cur = state.dreamExcl[panelId];
   if (cur) return cur;
-  return (state.dreamExcl[panelId] = { repos: [], labels: [], custom: [] });
+  return (state.dreamExcl[panelId] = normaliseFilters(null)[panelId] ?? { repos: [], labels: [], custom: [] });
 }
 
 /* ---- what a card offers -------------------------------------------------
@@ -112,22 +112,32 @@ function exclOptions(panelId, kind) {
 
 const ruledOut = (rules, pr) => rules.some(rule => matchesRule(rule, pr));
 
-/*
- * Needs a release rows are repos, not PRs. A repo drops out only when every PR
- * waiting on it is ruled out; a PR commit the store can't name keeps it, as
- * does a row from the static build, which doesn't list PRs.
- */
-function customExcluded(rules, r) {
-  if (!rules.length) return false;
-  if (!Array.isArray(r.prs)) return r.number != null && ruledOut(rules, r);
-  return !r.unmatchedPr && r.prs.length > 0 && r.prs.every(pr => ruledOut(rules, pr));
+// Keep the original panel intact so clearing a rule restores its commits.
+function releaseRows(rows, ex) {
+  const visible = [];
+  for (const row of rows) {
+    if (ex.repos.includes(bareRepo(row.repo))) continue;
+    if (!Array.isArray(row.prs) || row.commitsAhead == null) {
+      visible.push(row);
+      continue;
+    }
+    const prs = row.prs.filter(pr => !ruledOut(ex.custom ?? [], pr));
+    // Older live rows only distinguish named PRs from unknown PRs.
+    const direct = row.directCommits ?? (row.unmatchedPr ? 0 : row.commitsAhead - row.prs.length);
+    const excluded = row.prs.length - prs.length + (ex.directCommits !== false ? direct : 0);
+    const commitsAhead = row.commitsAhead - excluded;
+    if (commitsAhead >= (row.threshold ?? 1)) {
+      visible.push({ ...row, prs, commitsAhead, directCommits: ex.directCommits === false ? direct : 0 });
+    }
+  }
+  return visible.sort((a, b) => b.commitsAhead - a.commitsAhead);
 }
 
 const isExcludedRow = (panelId, r) => {
   const ex = exclOf(panelId);
   return ex.repos.includes(bareRepo(r.repo)) ||
     (r.labels ?? []).some(l => ex.labels.includes(l.name)) ||
-    customExcluded(ex.custom ?? [], r);
+    (r.number != null && ruledOut(ex.custom ?? [], r));
 };
 
 const isExcludedRepo = (panelId, repo) => exclOf(panelId).repos.includes(bareRepo(repo));
@@ -142,6 +152,7 @@ const visibleLabels = () => {
 function panelRows(id) {
   const p = panel(id);
   if (!p?.ok) return [];
+  if (id === "needsRelease") return releaseRows(p.data, exclOf(id));
   return p.data.filter(r => !isExcludedRow(id, r));
 }
 
@@ -329,7 +340,7 @@ function byLabelHtml(expanded) {
 
 const exclCount = (panelId) => {
   const ex = exclOf(panelId);
-  return DREAM_EXCL_KINDS[panelId].reduce((n, kind) => n + (ex[kind]?.length ?? 0), 0);
+  return DREAM_EXCL_KINDS[panelId].reduce((n, kind) => n + (ex[kind] === true ? 1 : ex[kind]?.length ?? 0), 0);
 };
 
 function exclControlsHtml(panelId, extra = "") {
@@ -423,7 +434,7 @@ function knownAuthors() {
 }
 
 const CUSTOM_HINT = {
-  needsRelease: "A merged PR that matches stops counting toward a release, so a repo drops off once everything waiting on it matches.",
+  needsRelease: "Matching PRs stay out of the count even when another change brings the repo back.",
 };
 
 function ruleHtml(rule, i) {
@@ -464,6 +475,7 @@ function exclModalHtml(panelId, label) {
       </header>
       ${filterError ? `<div class="excl-err">${esc(filterError)}</div>` : ""}
       <div class="excl-body">
+        ${kinds.includes("directCommits") ? exclOpt(exclKey(panelId, "directCommits"), "Exclude direct commits", exclOf(panelId).directCommits) : ""}
         <div class="excl-cols${lists.length > 1 ? " two" : ""}">${lists.map(k => exclListSection(panelId, k)).join("")}</div>
         ${kinds.includes("custom") ? exclCustomSection(panelId) : ""}
       </div>

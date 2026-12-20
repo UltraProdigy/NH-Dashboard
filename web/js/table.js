@@ -70,7 +70,7 @@ const COLUMNS = {
     // then only the commits inside the swept window, which measured 20 against
     // a true 106. Build-served rows carry no flag and read as exact, which they
     // are — the Node panel asks GitHub to compare the tag against HEAD.
-    { key: "commitsAhead",     label: "Commits ahead", render: r => `<span class="num">${r.commitsAhead == null ? "?" : `${r.commitsAheadApprox ? "≥" : ""}${r.commitsAhead}`}</span>` },
+    { key: "commitsAhead",     label: "Eligible commits", render: r => `<span class="num">${r.commitsAhead == null ? "?" : `${r.commitsAheadApprox ? "≥" : ""}${r.commitsAhead}`}</span>` },
     { key: "daysSinceRelease", label: "Released",      render: r => age(r.daysSinceRelease) },
     { key: "defaultBranch",    label: "Branch",        render: r => `<span class="repo">${esc(r.defaultBranch)}</span>` },
   ],

@@ -28,7 +28,7 @@ export const dreamModules = {
   needsRelease: {
     page: "dream", label: "Needs a release", span: 6, flush: true,
     panelId: "needsRelease", cols: () => COLUMNS.release, controls: ["filter"],
-    sub: () => "merged but unreleased",
+    sub: () => "unreleased changes",
     controlsHtml: () => exclControlsHtml("needsRelease"),
   },
   byLabel: {

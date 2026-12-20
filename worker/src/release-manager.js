@@ -139,7 +139,7 @@ const FIELDS = `
   name
   isArchived
   defaultBranchRef { name target { oid } }
-  releases(first: 10, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { tagName isDraft tagCommit { oid } } }
+  releases(first: 10, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { tagName isDraft isPrerelease publishedAt tagCommit { oid } } }
   refs(refPrefix: "refs/tags/", first: 100, orderBy: { field: TAG_COMMIT_DATE, direction: DESC }) { nodes { name } }`;
 
 async function lookUp(token, org, rows) {
@@ -158,7 +158,11 @@ async function lookUp(token, org, rows) {
   const res = await rest("/graphql", token, { method: "POST", body: { query, variables: vars } });
   const out = await res.json();
   if (!out.data) throw new Error(`graphql: ${out.errors?.[0]?.message ?? "no data"}`);
-  return rows.map((_, i) => out.data[`r${i}`] ?? null);
+  return rows.map((_, i) => {
+    const repo = out.data[`r${i}`] ?? null;
+    repo?.releases.nodes.sort((a, b) => (b.publishedAt ?? "").localeCompare(a.publishedAt ?? ""));
+    return repo;
+  });
 }
 
 async function lookUpSplitting(token, org, rows) {
@@ -421,7 +425,7 @@ function plan(row, repo, learned, now, walked, lines, off) {
     dated,
     lastTag: last.tag,
     lastSha: last.sha,
-    lastWasPre: Boolean(parseTag(last.tag)?.pre),
+    lastWasPre: Boolean(parseTag(last.tag)?.pre || repo.releases.nodes.find((r) => r.tagName === last.tag)?.isPrerelease),
     lastNote: last.note,
     snapshot: snap ? { name: snap.snapshot, tag: snap.tag, base: snap.base, newer: last.newer ?? null } : null,
     branchTag: walked && !walked.failed ? walked.tag ?? null : null,

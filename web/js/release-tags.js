@@ -6,7 +6,7 @@ export const DEFAULT_RULE = { fromEnd: 0, step: 1 };
 
 export const DATED_REPOS = new Set(["GT-New-Horizons-Modpack", "Questbook-Releases"]);
 
-const DATED = /^(.*?)(\d{4}-\d{2}-\d{2})(?:-(\d+))?$/;
+const DATED = /^(.*?)(\d{4}-\d{2}-\d{2})(?:-(\d+))?(?:-pre)?$/i;
 
 export const isDatedTag = (tag) => DATED.test(String(tag ?? ""));
 
@@ -14,12 +14,12 @@ export function predictDatedTag(lastTag, taken, now = Date.now()) {
   const m = DATED.exec(String(lastTag ?? ""));
   if (!m) return null;
   const base = m[1] + new Date(now).toISOString().slice(0, 10);
-  if (!taken.has(base)) return base;
-  let n = 1;
+  let n = 0;
   for (const t of taken) {
     const same = DATED.exec(t);
-    if (same && same[1] + same[2] === base && same[3]) n = Math.max(n, Number(same[3]));
+    if (same && same[1] + same[2] === base) n = Math.max(n, Number(same[3] ?? 1));
   }
+  if (!n) return base;
   return `${base}-${String(n + 1).padStart(2, "0")}`;
 }
 
@@ -173,8 +173,12 @@ export function planTag(row, { bump = "predicted", pattern = "", pre = false, no
   const notes = [...next.notes];
   const skipped = [];
   let base = next.tag;
-  while (base && next.step && taken.has(finish(base)) && skipped.length < 20) {
-    skipped.push(finish(base));
+  const preTags = new Map([...taken].filter((t) => PRE.test(t)).map((t) => [t.replace(PRE, ""), t]));
+  while (base && next.step) {
+    const used = taken.has(finish(base)) ? finish(base) : preTags.get(base);
+    if (!used) break;
+    if (skipped.includes(used)) return { tag: "", notes, skipped, invalid: "No unused version found. Type the tag in" };
+    skipped.push(used);
     base = next.step(base);
   }
   if (skipped.length) notes.push(`Skipped ${skipped.join(", ")}: already tagged`);

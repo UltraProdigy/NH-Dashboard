@@ -4,6 +4,7 @@ import { A, panel, windowList } from "./data.js";
 import { labelsOf, prLabelsMissing } from "./drilldown-data.js";
 import { PR_STATE_LABEL, REVIEW_KIND_LABEL, REVIEW_STATE_LABEL, state } from "./state.js";
 import { renderTable } from "./table.js";
+import { panelRows } from "./dream.js";
 
 /* ---- controls that have two homes ---------------------------------------
    A `tabControls` entry sits in the page toolbar when its module has a tab to
@@ -182,8 +183,7 @@ function ciSection(repo) {
 
 /** Cross-reference into the needsRelease panel, which already has this data. */
 function releaseFor(repo) {
-  const p = panel("needsRelease");
-  return p?.ok ? p.data.find(r => r.repo === repo) ?? null : null;
+  return panelRows("needsRelease").find(r => r.repo === repo) ?? null;
 }
 
 /** Backlog movement reads as a direction, not a magnitude. */

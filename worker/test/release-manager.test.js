@@ -51,6 +51,7 @@ console.log("\nthe dated modpack tags");
   check("a second release today is -02", predictDatedTag("2.9.0-nightly-2026-10-24", today, now), "2.9.0-nightly-2026-10-24-02");
   today.add("2.9.0-nightly-2026-10-24-02");
   check("a third is -03", predictDatedTag("2.9.0-nightly-2026-10-24-02", today, now), "2.9.0-nightly-2026-10-24-03");
+  check("a dated pre reserves today's number", predictDatedTag(last + "-pre", new Set(["2.9.0-nightly-2026-10-24-pre"]), now), "2.9.0-nightly-2026-10-24-02");
   check("a tag with no date gives up", predictDatedTag("2.9.0-RC-2", today, now), null);
 }
 
@@ -92,14 +93,16 @@ check("gives up on a tag with no number", bumpTag("latest", "minor"), null);
 console.log("\nplanning a row");
 {
   const row = { repo: "GTNHLib", lastTag: "0.11.54", taken: ["0.11.54", "0.12.0", "0.11.55-pre"], learned: null, dated: false };
-  check("predicted by default", planTag(row).tag, "0.11.55");
+  check("a pre tag reserves its number", [planTag(row).tag, planTag(row).skipped], ["0.11.56", ["0.11.55-pre"]]);
+  check("steps past consecutive pre tags", planTag({ ...row, taken: ["0.11.55-pre", "0.11.56-PRE"] }).tag, "0.11.57");
+  check("an explicit stable tag is still allowed", planTag(row, { pattern: "0.11.55" }).invalid, null);
   check("a minor bump steps past a taken tag", [planTag(row, { bump: "minor" }).tag, planTag(row, { bump: "minor" }).skipped], ["0.13.0", ["0.12.0"]]);
   check("pre-release adds -pre and steps past a taken one", planTag(row, { pre: true }).tag, "0.11.56-pre");
-  check("a pattern fills its tokens", planTag(row, { pattern: "{next}-freeze-{date}", now: Date.parse("2026-11-03T01:00:00Z") }).tag, "0.11.55-freeze-2026-11-03");
+  check("a pattern fills its tokens", planTag(row, { pattern: "{next}-freeze-{date}", now: Date.parse("2026-11-03T01:00:00Z") }).tag, "0.11.56-freeze-2026-11-03");
   check("a literal pattern that's taken is invalid", planTag(row, { pattern: "0.12.0" }).invalid, "Already tagged in this repo");
   check("a pattern with pre-release", planTag(row, { pattern: "2.8.0", pre: true }).tag, "2.8.0-pre");
   check("a pattern can't use {last} with no tag", Boolean(planTag({ ...row, lastTag: null }, { pattern: "{last}-x" }).invalid), true);
-  check("a learned rule only applies when predicted", [planTag({ ...row, learned: { fromEnd: 1, step: 1 } }).tag, planTag({ ...row, learned: { fromEnd: 1, step: 1 } }, { bump: "patch" }).tag], ["0.13.0", "0.11.55"]);
+  check("a learned rule only applies when predicted", [planTag({ ...row, learned: { fromEnd: 1, step: 1 } }).tag, planTag({ ...row, learned: { fromEnd: 1, step: 1 } }, { bump: "patch" }).tag], ["0.13.0", "0.11.56"]);
   check("a one-number tag says it fell back", planTag({ ...row, lastTag: "rv3-beta-1091" }, { bump: "major" }).notes, ["Only one number, so this is a patch bump"]);
   check("no earlier tag needs typing", planTag({ ...row, lastTag: null }).invalid, "No earlier version tag to count up from. Type the tag in");
   const dated = { repo: "GT-New-Horizons-Modpack", dated: true, lastTag: "2.9.0-nightly-2026-10-21", taken: [] };
@@ -338,6 +341,19 @@ github = {
 }
 
 console.log("\nthe preview");
+{
+  github = {
+    Published: repo("Published", { releases: [
+      { tagName: "1.2.9", isDraft: true },
+      { tagName: "1.2.3", publishedAt: "2026-10-20T10:00:00Z" },
+      { tagName: "1.2.6-pre", isPrerelease: true, publishedAt: "2026-10-21T10:00:00Z" },
+    ] }),
+    Flagged: repo("Flagged", { releases: [{ tagName: "4.5.6", isPrerelease: true }] }),
+  };
+  const [p, f] = (await releasePreview(env, ["Published", "Flagged"])).body.repos;
+  check("the last published pre beats an earlier stable release", [p.lastTag, p.predicted, p.lastWasPre], ["1.2.6-pre", "1.2.7", true]);
+  check("GitHub's pre flag works without a suffix", [f.predicted, f.lastWasPre], ["4.5.7", true]);
+}
 github = {
   GTNHLib: repo("GTNHLib", { releases: [{ tagName: "0.11.54", sha: sha("a") }], tags: ["0.11.54", "0.11.53"], branches: { dev: sha("9") } }),
   StructureLib: repo("StructureLib", { releases: ["latest", "1.4.47"], tags: ["latest", "1.4.47"] }),

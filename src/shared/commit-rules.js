@@ -1,9 +1,8 @@
 /**
  * What a commit means to the release cards, in both languages.
  *
- * `needsRelease` rests on one question — did this commit arrive through a pull
- * request — and wants at least one commit that did. A rule that disagrees with
- * itself across the two implementations moves the card from one cause.
+ * The Dream Panel excludes direct commits by default. Both sources supply
+ * the count so the shared checkbox can change it without another build.
  *
  * The GraphQL build reads `associatedPullRequests.totalCount`, which is
  * GitHub's own answer. **The webhook cannot.** A `push` payload's commits carry
@@ -21,9 +20,7 @@
  *
  * The residual error is one-directional and worth stating plainly, because it
  * is the failure the reader will meet: a PR commit that the fallback misses
- * looks *direct*. On `needsRelease` it can only add a repo that should not be
- * there, never drop one that should. The daily build overwrites
- * NULL with the real answer on its next pass, so the error is also temporary.
+ * looks direct until the daily build resolves the association.
  *
  * Dependency-free, because a Worker bundles it.
  */

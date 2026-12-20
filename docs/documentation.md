@@ -1280,20 +1280,14 @@ release.
 
 ### What counts as needing a release
 
-Being ahead of the last tag is necessary but not sufficient. Buildscript bumps,
-workflow edits and other housekeeping go straight to the default branch in this
-org and nobody is waiting on a release for them, while anything that *does* want
-one arrives as a PR. So after the compare, each commit in the range is checked
-for an attached pull request, newest first, and a repo whose entire range is
-direct pushes drops off the card.
+**Exclude direct commits** starts checked under **Needs a release → Exclusions**.
+Uncheck it to include direct pushes. The shared setting applies to all admins.
+The card counts eligible commits since the last release. Release all uses the
+same list and tags the full branch head.
 
-The check is chunked 25 commits to a query and stops at the first hit, so a repo
-that just merged something costs one small query and only a repo with nothing
-but direct pushes pays for its whole range. Two edges are deliberate: a repo
-whose compare call failed stays on the card, because a repo we couldn't read
-shouldn't be filtered out on a guess, and a range longer than 250 commits is
-only checked over the 250 the compare endpoint returns — a repo that far ahead
-has a PR in it somewhere regardless.
+The static build pages through the comparison and checks PR associations
+in batches of 25. Unclassified commits still count. If the
+comparison fails, the repo stays visible with an unknown count.
 
 ### Releases made off the default branch
 
@@ -1338,22 +1332,17 @@ is that login and its title contains that text, both compared case-insensitively
 A rule with one box empty matches on the other alone, and the text matches
 anywhere in the title, so "workflow" also catches "Workflows".
 
-On the PR cards a matching PR is hidden. On **Needs a release** a matching PR
-stops counting as a reason to release, so a repo drops off only when every PR
-merged since its last release matches. The repo stays if:
-
-- any unreleased PR doesn't match, or
-- a commit came through a PR the store can't name (a rebase merge, or the
-  branch commits of a merge commit). Squash merges are always named.
+On the PR cards a matching PR is hidden. On **Needs a release** each matching
+commit stays out of the count while the rule is active. A later eligible change
+can bring the repo back without restoring earlier matches. An unmatched PR
+commit still counts if the store cannot identify its PR.
 
 That's how a batch of housekeeping PRs can go in without flagging their repos,
 e.g. a rule for author `UltraProdigy` and word `workflow`. Rules stay until
 someone removes them.
 
-The Worker sends what the rules need with each Needs a release row: `prs`
-(number, title and author of each PR merged since the release) and
-`unmatchedPr`. A row from the static build has no `prs`, so rules never hide it.
-The rules themselves are applied on the page, like the repo lists.
+The Worker and static build send the direct commit count and the PR number,
+title and author for each identified PR commit. The page applies the rules.
 
 **Per card rather than per page.** The cards ask different questions, and
 the same repo can be noise in one and the point of another: nobody here cuts

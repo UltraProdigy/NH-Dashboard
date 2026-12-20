@@ -212,9 +212,7 @@ console.log("\nneedsRelease");
   addMergedPr(db, "Ahead", 7, merged);
   addCommit(db, "Ahead", 5);
 
-  // Ahead, but every commit since the tag was a direct push. Stage 3 of the
-  // Node panel drops these: buildscript bumps and workflow edits go straight
-  // to the default branch and nobody is waiting on a release for them.
+  // The page decides whether to count direct pushes.
   addRepo(db, "DirectOnly");
   addRelease(db, "DirectOnly", "v2.0", 30);
   addCommit(db, "DirectOnly", 10);
@@ -290,9 +288,8 @@ console.log("\nneedsRelease");
   );
   check("the tag name is the latest release's", got.Ahead?.tagName === "v1.0");
   check(
-    "ahead with no PR in the range is dropped",
-    !got.DirectOnly,
-    "buildscript-only pushes should not ask for a release",
+    "direct-only rows reach the shared checkbox",
+    got.DirectOnly?.directCommits === 1 && got.DirectOnly.prs.length === 0,
   );
   check("via_pr from the build satisfies the PR test", Boolean(got.BuildResolved));
   check("a repo up to date is dropped", !got.UpToDate);
@@ -442,7 +439,9 @@ console.log("\na release cut from another branch");
 
   db.exec("DROP TABLE tag_commits");
   const before = byRepo(await needsRelease(d1(db), NOW));
-  check("before tag_commits exists, the card answers the old way", !before.Handcut && before.OldTag?.tagName === "1.0.0", JSON.stringify(before));
+  check("without tag_commits the newer release leaves only a direct commit",
+    before.Handcut?.tagName === "2.9.5" && before.Handcut.directCommits === 1 &&
+      before.Handcut.commitsAhead === 1 && before.OldTag?.tagName === "1.0.0", JSON.stringify(before));
 
   db.exec("DROP TABLE release_snapshot_tags");
   const neither = byRepo(await needsRelease(d1(db), NOW));
@@ -518,10 +517,10 @@ console.log("\nwhat the custom exclusions read");
     ]),
     JSON.stringify(rows.Listed?.prs),
   );
-  check("direct commits add no PR and no unknown", rows.Listed?.unmatchedPr === false);
+  check("direct commits add no PR and no unknown", rows.Listed?.unmatchedPr === false && rows.Listed.directCommits === 1);
   check(
     "a PR commit no PR row names is reported, so no rule can hide it",
-    rows.Rebased?.unmatchedPr === true && rows.Rebased.prs.length === 1,
+    rows.Rebased?.unmatchedPr === true && rows.Rebased.prs.length === 1 && rows.Rebased.directCommits === 0,
     JSON.stringify(rows.Rebased),
   );
 }

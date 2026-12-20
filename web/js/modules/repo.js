@@ -238,10 +238,10 @@ export const repoModules = {
       const release = rel
         ? `<div class="kpis" style="margin:18px -14px 0">
              ${kpi("Last release", `<a href="${safeUrl(rel.releaseUrl)}" target="_blank" rel="noopener" style="font-size:18px">${esc(rel.tagName)}</a>`,
-                   `${rel.commitsAheadApprox ? "at least " : ""}${fmt(rel.commitsAhead ?? "?")} commits behind ${esc(rel.defaultBranch)}`)}
+                   `${rel.commitsAheadApprox ? "at least " : ""}${fmt(rel.commitsAhead ?? "?")} eligible ${rel.commitsAhead === 1 ? "commit" : "commits"} on ${esc(rel.defaultBranch)}`)}
              ${kpi("Released", age(rel.daysSinceRelease), rel.isPrerelease ? "prerelease" : "")}
            </div>`
-        : `<div class="hint" style="margin-top:18px">Not flagged as needing a release — either it's current with its last tag, it has no releases, or it's excluded in <code>RELEASE_EXCLUDED_REPOS</code>.</div>`;
+        : `<div class="hint" style="margin-top:18px">No pending release after exclusions.</div>`;
 
       return `<div class="kpis" style="margin:-14px -14px 16px">
           ${kpi("Merged unapproved", fmt(w.unapprovedMerges), `of ${fmt(w.merged)} merges`, w.unapprovedMerges > w.merged / 2 ? "down" : "")}

@@ -1236,8 +1236,8 @@ On screen: *Needs a release*, *Last release*, *Released*
    default-branch HEAD.
 3. **Commit count** — REST `compare` tag…HEAD gives `ahead_by`; drop if
    `< RELEASE_COMMIT_THRESHOLD` (1).
-4. **PR test** — keep only if ≥ 1 commit in the range has a PR (direct pushes
-   like buildscript bumps don't need a release).
+4. **Exclusions** — apply the shared filters to each commit, then check the
+   threshold again. Direct commits are excluded by default.
 
 ```
 daysSinceRelease = floor((now − release.publishedAt) / 86,400,000)
@@ -1287,19 +1287,15 @@ skip release r  if  ∃ tag_commits t for r with
 A tag with no recorded commit, a repo with no `commits_since`, or a tag older
 than it counts as before.
 
-**Custom exclusions.** Applied on the page, after the Worker. Each row carries
-the PRs whose merge commit is in the counted range:
+**Shared exclusions.** The page removes excluded repos, then subtracts each
+commit linked to a matching PR and, when **Exclude direct commits** is checked,
+each direct commit. These sets do not overlap. An author must match exactly
+and a title must contain the given text, both case-insensitively. Empty fields
+are ignored. Unidentified PR commits still count.
 
-```
-prs          = { number, title, author } for p where p.merge_commit_sha = c.sha
-unmatchedPr  = ∃ counted commit c with via_pr(c) = 1 and no such p
-match(rule, pr) = (rule.author = '' or lower(pr.author) = lower(rule.author))
-              and (rule.title  = '' or lower(rule.title) ⊂ lower(pr.title))
-hide row  if  not unmatchedPr  and  |prs| > 0  and  ∀ pr ∈ prs: ∃ rule matching pr
-```
-
-`commitsAhead` is unchanged by rules. A row without `prs` (static build) is never
-hidden by a rule.
+The card sorts by the remaining count. Release all and the Needs a release
+preset use the same rows. A later eligible commit only adds itself to the count.
+Exclusions affect selection and counts. A release still tags the full commit.
 
 ### Predicted release tag
 
@@ -1309,10 +1305,10 @@ On screen: *Release all* dialog, *Releases & Tags*, *New tag*, *Bump*, *learned*
 page itself (`web/js/releases.js`), so the browser and the Worker can't
 disagree. The Release all dialog shows the Worker's prediction as it comes.
 
-**Last tag** is the newest non-draft release by `createdAt` whose tag has a
+**Last tag** is the newest non-draft release by `publishedAt` (including prereleases) whose tag has a
 number in it. If no release qualifies, it is the newest tag by commit date.
 Releases come first because every tag here becomes a release, and a release's
-creation time is the only real "created" date (lightweight tags have none).
+publication time also covers a draft published later.
 Tags with no digits at all, such as `latest`, are skipped.
 
 **Off the default branch.** On the default branch, a last tag whose commit the
@@ -1352,9 +1348,9 @@ rv3-beta-1091-GTNH → rv3-beta-1092-GTNH
 2.3.92-1.7.10 → 2.3.93-1.7.10
 ```
 
-If the prediction is already a tag in the repo (out of the newest 100), it
-counts up again, up to 20 times, and the dialog names what it skipped. That
-covers a tag whose build failed and so never made a release.
+A tag and its `-pre` variant both reserve the number for a stable suggestion.
+For example, if `2.7.6-pre` is already tagged, the suggestion after `2.7.5`
+is `2.7.7`. The dialog lists skipped tags. An explicit tag can still be entered.
 
 **Dated repos.** GT-New-Horizons-Modpack and Questbook-Releases are tagged by
 date, not by counting up, and are hardcoded as `DATED_REPOS`. The last tag is

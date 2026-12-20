@@ -12,11 +12,7 @@
  *      get the exact commit count. That's the expensive part, and it only runs
  *      on genuine candidates.
  *
- *   3. Being ahead isn't enough on its own. Buildscript bumps, workflow edits
- *      and other housekeeping go straight to the default branch here, and
- *      nobody is waiting on a release for those — anything that does want one
- *      arrives as a PR. So a candidate only survives if at least one commit in
- *      the range has a pull request attached.
+ *   3. Classify commits for the Dream Panel's shared exclusions.
  */
 
 import { graphql, rest } from "../github/client.js";
@@ -66,22 +62,19 @@ const SWEEP = `
   }
 `;
 
-/**
- * Commits probed for a pull request per request, newest first.
- *
- * Chunked with an early exit rather than asked all at once: a repo that just
- * merged something costs one small query, and only a repo with nothing but
- * direct pushes since its tag pays for the whole range.
- */
+// One entry per commit so a rule can remove its contribution to the count.
 const PR_PROBE_CHUNK = 25;
 
-async function hasPullRequestCommit(repo, shas) {
+async function releaseCommits(repo, shas) {
+  const prs = [];
+  let directCommits = 0;
+  let unmatchedPr = false;
   for (let i = 0; i < shas.length; i += PR_PROBE_CHUNK) {
     const chunk = shas.slice(i, i + PR_PROBE_CHUNK);
     const fields = chunk
       .map(
         (sha, j) =>
-          `c${j}: object(oid: "${sha}") { ... on Commit { associatedPullRequests(first: 1) { totalCount } } }`
+          `c${j}: object(oid: "${sha}") { ... on Commit { associatedPullRequests(first: 1) { totalCount nodes { number title author { login } } } } }`
       )
       .join("\n");
 
@@ -93,11 +86,15 @@ async function hasPullRequestCommit(repo, shas) {
     );
 
     const found = data.repository ?? {};
-    if (chunk.some((_, j) => (found[`c${j}`]?.associatedPullRequests?.totalCount ?? 0) > 0)) {
-      return true;
+    for (let j = 0; j < chunk.length; j++) {
+      const links = found[`c${j}`]?.associatedPullRequests;
+      const pr = links?.nodes?.[0];
+      if (links?.totalCount === 0) directCommits++;
+      else if (pr) prs.push({ number: pr.number, title: pr.title, author: pr.author?.login ?? null });
+      else unmatchedPr = true;
     }
   }
-  return false;
+  return { prs, directCommits, unmatchedPr };
 }
 
 export async function needsRelease() {
@@ -140,7 +137,9 @@ export async function needsRelease() {
 
       // Newest non-draft release. Prereleases count as releases — a repo that
       // just cut an rc isn't "needing a release".
-      const release = repo.releases.nodes.find((r) => !r.isDraft);
+      const release = repo.releases.nodes
+        .filter((r) => !r.isDraft)
+        .sort((a, b) => (b.publishedAt ?? "").localeCompare(a.publishedAt ?? ""))[0];
       if (!release?.tagCommit) continue; // no releases → not our problem
 
       if (release.tagCommit.oid === head.oid) continue; // up to date
@@ -171,16 +170,18 @@ export async function needsRelease() {
 
   // Stage 2 — exact commit counts for candidates only.
   const results = [];
-  let noPr = 0;
   for (const c of candidates) {
     let ahead = null;
     let shas = [];
     try {
-      const cmp = await rest(
-        `/repos/${ORG}/${c.repo}/compare/${c.tagSha}...${c.headSha}`
-      );
-      ahead = cmp.ahead_by;
-      shas = (cmp.commits ?? []).map((x) => x.sha).reverse();
+      const path = `/repos/${ORG}/${c.repo}/compare/${c.tagSha}...${c.headSha}`;
+      for (let page = 1; ; page++) {
+        const cmp = await rest(`${path}?per_page=100&page=${page}`);
+        ahead = cmp.ahead_by;
+        if (!cmp.commits?.length) break;
+        shas.push(...cmp.commits.map((x) => x.sha));
+        if (shas.length >= ahead) break;
+      }
     } catch (err) {
       // A force-push or deleted tag can orphan the base commit. Keep the repo
       // in the list flagged rather than dropping it silently.
@@ -189,22 +190,14 @@ export async function needsRelease() {
 
     if (ahead !== null && ahead < RELEASE_COMMIT_THRESHOLD) continue;
 
-    // Stage 3. No commit list means the compare failed, and a repo we couldn't
-    // read stays flagged rather than being filtered out on a guess.
-    if (shas.length && !(await hasPullRequestCommit(c.repo, shas))) {
-      noPr++;
-      continue;
-    }
-
+    const commits = await releaseCommits(c.repo, shas);
     results.push({
       ...c,
+      ...commits,
       commitsAhead: ahead,
+      threshold: RELEASE_COMMIT_THRESHOLD,
       daysSinceRelease: Math.floor((Date.now() - new Date(c.releasedAt)) / DAY),
     });
-  }
-
-  if (noPr) {
-    console.log(`  ${noPr} dropped — ahead, but nothing in the range came from a PR`);
   }
 
   return results.sort((a, b) => (b.commitsAhead ?? 0) - (a.commitsAhead ?? 0));

@@ -127,10 +127,7 @@ const days = (now, iso) =>
  *
  *   `COUNT(*) >= RELEASE_COMMIT_THRESHOLD` is stage 2, replacing `ahead_by`.
  *
- *   `MAX(via_pr) = 1` is stage 3, and it is the one that matters. Being ahead
- *   is not enough: buildscript bumps and workflow edits go straight to the
- *   default branch here and nobody is waiting on a release for them. Anything
- *   that does want one arrived as a pull request.
+ *   The page applies the shared direct-commit and PR exclusions to each count.
  *
  * `c.committed_at > r.published_at` is a string comparison, not `strftime`.
  * Both columns are Z-normalised whole seconds, so lexical order is
@@ -189,9 +186,9 @@ async function needsReleaseRows(db, offLine) {
               r.published_at      AS published_at,
               rel.prerelease      AS prerelease,
               COUNT(*)            AS commits_ahead,
-              MAX(${viaPullRequestSql("c", "p")}) AS has_pr,
+              SUM(1 - ${viaPullRequestSql("c", "p")}) AS direct_commits,
               MAX(CASE WHEN p.number IS NULL THEN ${viaPullRequestSql("c", "p")} ELSE 0 END) AS unmatched_pr,
-              json_group_array(CASE WHEN p.number IS NOT NULL
+              json_group_array(CASE WHEN p.number IS NOT NULL AND c.via_pr IS NOT 0
                                     THEN json_object('number', p.number, 'title', p.title, 'author', p.author)
                                END) AS prs
          FROM commits c
@@ -203,7 +200,7 @@ async function needsReleaseRows(db, offLine) {
         WHERE c.committed_at > r.published_at
         GROUP BY l.name, l.default_branch, l.commits_since,
                  r.tag_name, r.published_at, rel.prerelease
-       HAVING COUNT(*) >= ?1 AND MAX(${viaPullRequestSql("c", "p")}) = 1
+       HAVING COUNT(*) >= ?1
         ORDER BY commits_ahead DESC, repo`,
     )
     .bind(RELEASE_COMMIT_THRESHOLD)
@@ -229,6 +226,8 @@ function shapeNeedsRelease(results, now) {
       releasedAt: r.published_at,
       isPrerelease: Boolean(r.prerelease),
       commitsAhead: r.commits_ahead,
+      directCommits: r.direct_commits,
+      threshold: RELEASE_COMMIT_THRESHOLD,
       commitsAheadApprox: truncated,
       daysSinceRelease: days(now, r.published_at),
       prs: unreleasedPrs(r.prs),
