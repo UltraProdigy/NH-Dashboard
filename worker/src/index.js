@@ -22,7 +22,7 @@ import { handleEvent } from "./handlers.js";
 import { INSTANT_EVENTS, markWritten, recompute, refreshInstant, TABLES } from "./recompute.js";
 import { handleHealth, json } from "./reads.js";
 import { redeliverFailed } from "./github.js";
-import { verifyDreamPanel } from "./verify.js";
+import { verifyDreamPanel, verifyReleasePush } from "./verify.js";
 import { checkRepoSettings, EventLog, logDelivery } from "./event-log.js";
 import { checkPermissions, PERMISSION_EVENTS, Permissions, recordPermissionDelivery } from "./permissions.js";
 import { verifySignature } from "./signature.js";
@@ -147,7 +147,14 @@ async function handleWebhook(request, env, ctx) {
   // `workflow_run` fires constantly and moves none of them.
   if (ctx && wrote && INSTANT_EVENTS.has(event)) {
     ctx.waitUntil(
-      refreshInstant(env, event, delivery).catch((err) =>
+      (async () => {
+        if (event === "push" || event === "release") {
+          await verifyReleasePush(env, repo).catch((err) =>
+            console.warn(JSON.stringify({ compare: "pending", delivery, error: String(err) })),
+          );
+        }
+        return refreshInstant(env, event, delivery);
+      })().catch((err) =>
         console.error(
           JSON.stringify({ instant: "failed", delivery, error: String(err) }),
         ),

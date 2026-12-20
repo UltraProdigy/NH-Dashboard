@@ -9,22 +9,15 @@
  *     merged or closed behind a lost delivery comes off;
  *   - GitHub's own `review:approved` and `review:changes_requested` searches are
  *     run, so one the cards should be listing and are not goes on;
- *   - each repo's newest published release is compared with the store, so a
- *     release whose delivery went missing takes the repo off Needs a release.
- *
- * It is cheap because the cards are short: a few dozen PRs and one release per
- * repo, about eight API calls in all. Rows are only written when they differ,
- * and every write keeps the forward-only rule the handlers and the reconcile
- * follow, so a snapshot that is seconds old cannot undo a delivery that landed
- * while it was being taken.
- *
- * What it does not reach: a commit that never arrived. Needs a release can still
- * miss a repo whose `push` was lost; the reconcile is where that belongs.
+ *   - verify stable tags against default heads, even for missed pushes.
  */
 
+import { isPre, published, releaseFields, stableRange } from "../../src/shared/release-range.js";
+import { inSeries } from "../../web/js/release-tags.js";
+import { scopedDb } from "./scope.js";
 import { PR_COLUMNS, PR_FIELDS, prValues, reviewsTruncated } from "../../src/shared/pr-fields.js";
 import { utcSeconds } from "../../src/shared/commit-rules.js";
-import { appReady, graphql, installationToken } from "./github.js";
+import { appReady, graphql, installationToken, rest } from "./github.js";
 import { markWritten, refreshInstant } from "./recompute.js";
 
 const FIELDS = `repository { name } ${PR_FIELDS} mergeCommit { oid }`;
@@ -38,16 +31,21 @@ const SEARCH = `
   }
 `;
 
+const REPO_FIELDS = `
+  name
+  defaultBranchRef { name target { oid } }
+  releases(first: 20, orderBy: { field: CREATED_AT, direction: DESC }) {
+    ${releaseFields}
+  }
+`;
+
 const RELEASES = `
   query($org: String!, $cursor: String) {
     organization(login: $org) {
       repositories(first: 100, after: $cursor) {
         pageInfo { hasNextPage endCursor }
         nodes {
-          name
-          releases(first: 5, orderBy: { field: CREATED_AT, direction: DESC }) {
-            nodes { tagName publishedAt createdAt isDraft isPrerelease }
-          }
+          ${REPO_FIELDS}
         }
       }
     }
@@ -204,29 +202,114 @@ async function repairPrs(db, prs) {
   return fixes;
 }
 
+// The webhook store has no commit graph. Cache the classified GitHub range
+// per repo so the instant and cron paths can reuse it without an org-wide
+// compare on every delivery. Read before the sweep for the conditional write.
+async function rangeInputs(db) {
+  const { results } = await db.prepare(`
+    SELECT r.name, m.value FROM repos r
+      LEFT JOIN meta m ON m.key = 'release-range:' || r.name
+     WHERE r.archived = 0`).all();
+  const inputs = new Map(results.map((r) => [r.name, { previous: r.value, lines: [] }]));
+  try {
+    const { results: lines } = await db.prepare(
+      "SELECT repo, series, base_tag, since FROM release_snapshot_tags WHERE series IS NOT NULL ORDER BY snapshot",
+    ).all();
+    for (const line of lines) inputs.get(line.repo)?.lines.push(line);
+  } catch (err) {
+    if (!String(err).includes("no such table: release_snapshot_tags")) throw err;
+  }
+  return inputs;
+}
+
+async function checkRanges(db, token, org, inputs, repos, remaining = 200) {
+  // Bound a cold sweep. The next tick reuses finished comparisons and picks
+  // up pending ones. A short read must never claim a complete eligible count.
+  const api = {
+    org,
+    async rest(path) {
+      if (remaining-- <= 0) throw new Error("comparison budget exhausted");
+      return (await rest(path, token)).json();
+    },
+    async graphql(query, vars) {
+      if (remaining-- <= 0) throw new Error("comparison budget exhausted");
+      return graphql(token, query, vars);
+    },
+  };
+  const writes = [];
+  let pending = 0;
+  async function check(repo) {
+    const input = inputs.get(repo.name);
+    const head = repo.defaultBranchRef?.target?.oid;
+    if (!input || !head || !repo.releases) return;
+    const { previous, lines } = input;
+    const branch = repo.defaultBranchRef.name;
+    const eligible = (r) => !lines.some((s) => r.tagName !== s.base_tag && r.publishedAt > s.since && inSeries(s.series, r.tagName));
+    const candidates = published(repo.releases.nodes).filter((r) => !isPre(r) && eligible(r));
+    const key = JSON.stringify([branch, head, lines, candidates.map((r) => [r.tagName, r.tagCommit?.oid, r.publishedAt])]);
+    const cached = JSON.parse(previous);
+    if (cached?.key === key && !cached.range?.commitsAheadApprox && !cached.range?.unverified) return;
+    const needsRequest = candidates.length ? candidates[0].tagCommit?.oid !== head : repo.releases.pageInfo?.hasNextPage;
+    let range;
+    if (remaining > 0 || !needsRequest) {
+      try {
+        range = await stableRange(api, repo, eligible);
+      } catch (err) {
+        console.warn(`Release history unavailable for ${repo.name}: ${err.message}`);
+      }
+    }
+    if (range === undefined || range?.commitsAheadApprox || range?.unverified) pending++;
+    // Don't keep showing an exact count for an old HEAD on a short read.
+    if (range === undefined && (!cached?.key || cached.key === key)) return;
+    const value = JSON.stringify(range === undefined ? { dirty: crypto.randomUUID() } : { key, branch, range });
+    if (previous === value) return;
+    writes.push(db.prepare(`
+      INSERT INTO meta (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value = ?`)
+      .bind("release-range:" + repo.name, value, previous));
+  }
+  // Give unseen repos a turn before retrying expensive partial comparisons.
+  const ordered = repos.filter((r) => inputs.has(r.name)).sort((a, b) =>
+    Number(!!inputs.get(a.name).previous) - Number(!!inputs.get(b.name).previous));
+  for (let i = 0; i < ordered.length; i += 4) {
+    await Promise.all(ordered.slice(i, i + 4).map(check));
+  }
+  for (let i = 0; i < writes.length; i += 50) await db.batch(writes.slice(i, i + 50));
+  return { changed: writes.length, pending };
+}
+
+// Refresh just the affected repo after a default push or release. A dev
+// push or new prerelease leaves the cached stable comparison untouched.
+export async function verifyReleasePush(env, name) {
+  if (!name || !appReady(env)) return;
+  const inputs = await rangeInputs(scopedDb(env.DB, env, { only: [name] }));
+  if (!JSON.parse(inputs.get(name)?.previous ?? "null")?.dirty) return;
+  const token = await installationToken(env);
+  const org = env.GITHUB_ORG ?? "GTNewHorizons";
+  const data = await graphql(token, `query($org: String!, $repo: String!) {
+    repository(owner: $org, name: $repo) { ${REPO_FIELDS} }
+  }`, { org, repo: name });
+  if (data.repository) await checkRanges(env.DB, token, org, inputs, [data.repository], 12);
+}
+
 async function latestReleases(token, org) {
-  const latest = [];
+  const all = [];
   let cursor = null;
-  for (let page = 0; page < 10; page++) {
+  for (;;) {
     const data = await graphql(token, RELEASES, { org, cursor });
     const repos = data.organization.repositories;
-    for (const repo of repos.nodes) {
-      const published = (repo.releases?.nodes ?? [])
-        .filter((r) => !r.isDraft && r.publishedAt)
-        .sort((a, b) => (a.publishedAt < b.publishedAt ? 1 : -1));
-      if (published[0]) latest.push({ repo: repo.name, ...published[0] });
-    }
+    all.push(...repos.nodes);
     if (!repos.pageInfo.hasNextPage) break;
     cursor = repos.pageInfo.endCursor;
   }
-  return latest;
+  return all;
 }
 
 async function repairReleases(db, latest) {
   if (!latest.length) return [];
   const { results } = await db
     .prepare(
-      `SELECT r.repo, r.tag_name, r.published_at, r.draft
+      `SELECT r.repo, r.tag_name, r.published_at, r.draft, r.prerelease
          FROM json_each(?1) j
          JOIN releases r
            ON r.repo = json_extract(j.value, '$.repo')
@@ -241,7 +324,7 @@ async function repairReleases(db, latest) {
   for (const r of latest) {
     const publishedAt = utcSeconds(r.publishedAt);
     const row = stored.get(`${r.repo}@${r.tagName}`);
-    if (row && row.draft === 0 && row.published_at === publishedAt) continue;
+    if (row && row.draft === 0 && row.published_at === publishedAt && Boolean(row.prerelease) === r.isPrerelease) continue;
     fixes.push({ repo: r.repo, tag: r.tagName, was: row ? (row.draft ? "draft" : "stale") : "missing" });
     statements.push(
       db
@@ -283,15 +366,25 @@ export async function verifyDreamPanel(env, { reason = "cron" } = {}) {
 
   const prFixes = await repairPrs(db, [...fetched.values()]);
 
-  const releaseFixes = await repairReleases(db, await latestReleases(token, org));
+  const inputs = await rangeInputs(scopedDb(db, env));
+  const repos = await latestReleases(token, org);
+  const latest = [];
+  for (const repo of repos) {
+    const releases = published(repo.releases?.nodes ?? []);
+    for (const r of new Set([releases[0], releases.find((r) => !isPre(r))])) {
+      if (r) latest.push({ repo: repo.name, ...r });
+    }
+  }
+  const releaseFixes = await repairReleases(db, latest);
+  const ranges = await checkRanges(db, token, org, inputs, repos);
 
   const tables = [
     ...(prFixes.length ? ["pull_requests", "reviews"] : []),
     ...(releaseFixes.length ? ["releases"] : []),
   ];
   let rebuilt = {};
-  if (tables.length) {
-    await markWritten(db, tables);
+  if (tables.length) await markWritten(db, tables);
+  if (tables.length || ranges.changed || reason === "button") {
     rebuilt = await refreshInstant(env, null, `verify:${reason}`);
   }
 
@@ -304,7 +397,7 @@ export async function verifyDreamPanel(env, { reason = "cron" } = {}) {
     .run();
 
   return {
-    checked: { prs: fetched.size, onCards: onCards.size, releases: true },
+    checked: { prs: fetched.size, onCards: onCards.size, releases: true, ranges },
     fixed: { prs: prFixes, releases: releaseFixes },
     rebuilt: Object.keys(rebuilt),
     ms: Date.now() - started,

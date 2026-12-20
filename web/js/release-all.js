@@ -35,7 +35,7 @@ function rowHtml(r, i) {
   const repoUrl = `https://github.com/GTNewHorizons/${encodeURIComponent(r.repo)}`;
   const usable = !r.problem && r.sha;
   const on = usable && Boolean(r.predicted);
-  const notes = [r.problem, ...(r.notes ?? [])].filter(Boolean);
+  const notes = [r.problem, r.lastNote, ...(r.notes ?? [])].filter(Boolean);
   return `
     <tr data-row="${i}" class="${on ? "" : "ra-off"}">
       <td><input type="checkbox" data-include aria-label="Release ${esc(r.repo)}"${on ? " checked" : ""}${usable ? "" : " disabled"}></td>

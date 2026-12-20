@@ -1228,37 +1228,27 @@ GraphQL.
 
 On screen: *Needs a release*, *Last release*, *Released*
 
-`src/panels/needsRelease.js`. Filters in order, cheapest first:
+The live Worker and static build use `src/shared/release-range.js`.
 
-1. **Sweep** — non-archived repos by `pushedAt` desc, stopping at the first
-   pushed more than `STALE_REPO_CUTOFF_DAYS` (365) ago.
-2. **Candidate** — has a non-draft release (prereleases count) whose tag SHA ≠
-   default-branch HEAD.
-3. **Commit count** — REST `compare` tag…HEAD gives `ahead_by`; drop if
-   `< RELEASE_COMMIT_THRESHOLD` (1).
-4. **Exclusions** — apply the shared filters to each commit, then check the
-   threshold again. Direct commits are excluded by default.
+1. Start with a published, non-draft stable release. Ignore both GitHub
+   prereleases and tags ending in `-pre`, even after dev merges into master.
+   Skip repos without a stable baseline. The static sweep still applies the
+   stale-repo cutoff and `RELEASE_EXCLUDED_REPOS` before comparing.
+2. In publication order, skip stable tags GitHub shows are off the default
+   branch. Compare the stable tag SHA to the default HEAD SHA. Equal SHAs
+   have no changes. A fix merged before publication can still be unreleased.
+3. Page through the comparison. An exact count requires all `ahead_by` unique
+   commits, including HEAD. Read PR associations in groups of 25. Apply the
+   shared exclusions before testing `RELEASE_COMMIT_THRESHOLD` (1) again.
+4. Sort by remaining commits descending. Release age is still measured from
+   publication.
 
-```
-daysSinceRelease = floor((now − release.publishedAt) / 86,400,000)
-sort: commitsAhead desc
-```
-
-If `compare` fails (force-push, deleted tag), the repo stays with
-`commitsAhead: null` and skips step 4. `RELEASE_EXCLUDED_REPOS` (globs, `!`
-re-includes, later wins, case-insensitive) is applied before `compare`.
-
-**SQL step 2:** a `release` webhook has no tag SHA (only `tag_name` and
-`target_commitish`, usually a branch name), so D1 asks instead
-
-```
-∃ commit on the default branch with committed_at > latest_release.published_at
-```
-
-Same meaning, and more robust to a moved tag. `commitsAhead = COUNT(*)` of those
-rows, so the `compare` failure case cannot happen. Non-draft =
-`draft = 0 AND published_at IS NOT NULL`; prereleases count. Step 4 loses
-accuracy — see *Pull-request association*.
+A partial comparison counts only inspected commits and shows a lower bound
+(`≥`). An unknown range shows `?`. Missing PR data or a D1-only estimate
+shows `≈`. D1 has no parent graph, so its fallback uses the tagged commit's
+time when known and publication time otherwise. The live Worker stores the
+classified comparison in `meta` per repo. A default push, stable release or
+change to the base tag invalidates it. Verification retries incomplete ranges.
 
 **Snapshot lines.** A release on a snapshot's line (a 2.9.x patch made after
 master moved to 2.10) isn't master's latest release, so it's left out before
@@ -1311,14 +1301,12 @@ Releases come first because every tag here becomes a release, and a release's
 publication time also covers a draft published later.
 Tags with no digits at all, such as `latest`, are skipped.
 
-**Off the default branch.** On the default branch, a last tag whose commit the
-default branch doesn't contain is skipped, so a 2.9.x patch released by hand
-from its own branch isn't counted up from. GitHub's `compare` from the default
-branch to the tag decides it: `BEHIND` or `IDENTICAL` is on the branch,
-anything else isn't, and no answer counts as on it. Candidates are checked
-newest first, three at a time, until one is on the branch (at most 10). A tag on
-the branch's HEAD needs no check. If the check fails, the last tag is picked as
-before and the row says so. The pre-release recheck uses the same rule.
+**Default branch.** Stable tags on other branches and snapshot patches
+are skipped. Once a stable tag establishes the version series, a more recently
+published prerelease in that series may supply the version even on dev.
+For stable `1.2.4` followed by dev `1.2.7-pre`, the prediction is `1.2.8`.
+Preview and preflight use the same selection. The target remains the default
+HEAD. The preview reads up to 100 recent releases and flags failed comparisons.
 
 **On a branch other than the default** (a branch typed on Releases & Tags), the
 last tag is instead the newest tag on that branch's history: the first commit,

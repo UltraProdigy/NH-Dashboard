@@ -449,6 +449,9 @@ document.getElementById("toolbar").addEventListener("input", e => {
 
 function verifyNote(r) {
   if (r.skipped) return `Not run: ${r.skipped}`;
+  if (!r.rebuilt?.includes("needsRelease")) return "GitHub checked, but Needs a release did not rebuild";
+  const pending = r.checked?.ranges?.pending;
+  if (pending) return `Needs a release refreshed. ${pending} comparisons incomplete. The next check will retry them.`;
   const prs = r.fixed?.prs?.length ?? 0;
   const releases = r.fixed?.releases?.length ?? 0;
   if (!prs && !releases) return `All ${r.checked?.prs ?? 0} PRs and every repo's latest release match GitHub`;

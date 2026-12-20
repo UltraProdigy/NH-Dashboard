@@ -172,7 +172,7 @@ const repo = (name, { releases = [], tags = [], head = sha("a"), branches = {}, 
     totalCount: releases.length,
     nodes: releases.map((r) => {
       const o = typeof r === "string" ? { tagName: r } : r;
-      return { isDraft: false, isPrerelease: false, databaseId: 100 + o.tagName.length, createdAt: "2026-10-01T00:00:00Z", tagCommit: { oid: o.sha ?? sha("0") }, ...o };
+      return { isDraft: false, isPrerelease: false, publishedAt: "2026-10-01T00:00:00Z", databaseId: 100 + o.tagName.length, createdAt: "2026-10-01T00:00:00Z", tagCommit: { oid: o.sha ?? sha("0") }, ...o };
     }),
   },
   refs: {
@@ -297,7 +297,7 @@ globalThis.fetch = async (url, init = {}) => {
     if (status === 422) return new Response('{"message":"Validation Failed","errors":[{"resource":"Release","code":"already_exists","field":"tag_name"}]}', { status });
     if (status !== 201) return new Response("Resource not accessible by integration", { status });
     const tag = JSON.parse(init.body).tag_name;
-    github[rel[1]]?.releases.nodes.unshift({ tagName: tag, isDraft: false, tagCommit: { oid: JSON.parse(init.body).target_commitish } });
+    github[rel[1]]?.releases.nodes.unshift({ tagName: tag, isDraft: false, publishedAt: "2026-11-01T00:00:00Z", tagCommit: { oid: JSON.parse(init.body).target_commitish } });
     return Response.json({ id: 7000 + calls.length, html_url: `https://github.com/GTNewHorizons/${rel[1]}/releases/tag/${tag}` }, { status });
   }
   const byTag = path.match(/^\/repos\/GTNewHorizons\/([^/]+)\/releases\/tags\/(.+)$/);
@@ -667,7 +667,7 @@ github.GT5U = repo("GT5U", {
   tags: [{ name: "5.09.55.0", sha: sha("b") }, { name: "5.09.54.233", sha: sha("1") }, { name: "5.09.54.232", sha: sha("2") }],
   head: sha("c"),
   branches: { "release/2.9.x": sha("d"), master: sha("c") },
-  history: { "release/2.9.x": [sha("d"), sha("1"), sha("2")] },
+  history: { master: [sha("c"), sha("b"), sha("1")], "release/2.9.x": [sha("d"), sha("1"), sha("2")] },
 });
 github.Weird = repo("Weird", { releases: [{ tagName: "rv3-beta-1091", sha: sha("e") }], tags: [{ name: "rv3-beta-1091", sha: sha("e") }], branches: { "release/2.9.x": sha("e") }, history: { "release/2.9.x": [sha("e")] } });
 const branch29 = "release/2.9.x";
@@ -752,6 +752,41 @@ github.GT5U.refs.nodes.unshift({ name: "5.09.54.234", target: { oid: sha("d") } 
   }, { now: T0 + 13 * 3_600_000, pace: 0 });
   check("refuses a snapshot row whose snapshot moved since the preview", [stale.status, stale.body.results[0].error], [502, "The 2.9.x snapshot moved to 5.09.54.234 since the preview. Open the preview again"]);
 }
+{
+  github.Gap = repo("Gap", {
+    releases: [
+      { tagName: "1.2.10-pre", sha: sha("8"), publishedAt: "2026-10-18T00:00:00Z" },
+      { tagName: "1.2.4", sha: sha("4"), publishedAt: "2026-10-19T00:00:00Z" },
+      { tagName: "1.2.7-pre", sha: sha("7"), publishedAt: "2026-10-20T00:00:00Z" },
+      { tagName: "1.1.9", sha: sha("9"), publishedAt: "2026-10-21T00:00:00Z" },
+      { tagName: "1.1.10-pre", sha: sha("d"), publishedAt: "2026-10-22T00:00:00Z" },
+    ],
+    branches: { master: sha("a") },
+    history: { master: [sha("a"), sha("4")] },
+  });
+  for (const row of ["Gap", { repo: "Gap", branch: "master" }]) {
+    const p = (await releasePreview(env, [row])).body.repos[0];
+    check("Release all and explicit master count from the last published same-line dev pre",
+      [p.lastTag, p.predicted, planTag(p).tag, p.sha, p.branch],
+      ["1.2.7-pre", "1.2.8", "1.2.8", sha("a"), "master"]);
+  }
+  github.Gap.releases.nodes.push({ tagName: "1.2.11", isPrerelease: true, publishedAt: "2026-10-25T00:00:00Z", tagCommit: { oid: sha("d") } });
+  const flagged = (await releasePreview(env, ["Gap"])).body.repos[0];
+  check("a flag-only dev prerelease reserves its version", [flagged.predicted, flagged.sha], ["1.2.12", sha("a")]);
+  github.Gap.releases.nodes = github.Gap.releases.nodes.filter((r) => r.tagName !== "1.2.11");
+  github.Gap.releases.nodes.push({ tagName: "1.2.5", publishedAt: "2026-10-26T00:00:00Z", tagCommit: { oid: sha("4") } });
+  check("publication order beats a higher, older prerelease", (await releasePreview(env, ["Gap"])).body.repos[0].predicted, "1.2.6");
+  github.Gap.releases.nodes = github.Gap.releases.nodes.filter((r) => r.tagName !== "1.2.5");
+  github.OnlyPatch = repo("OnlyPatch", { releases: [{ tagName: "1.1.5", sha: sha("5") }], history: { master: [sha("a")] } });
+  check("never fall back to a known off-branch stable patch", (await releasePreview(env, ["OnlyPatch"])).body.repos[0].predicted, null);
+  delete github.OnlyPatch;
+  const run = await releaseRun(env, "admin@example.com", {
+    run: "run-gap00001", last: true, items: [{ repo: "Gap", tag: "1.2.8", sha: sha("a"), previous: "1.2.7-pre", predicted: "1.2.8" }],
+  }, { now: T0 + 15 * 3_600_000, pace: 0 });
+  check("the preflight uses the same published version and tags master", [run.status, github.Gap.releases.nodes[0].tagCommit.oid], [200, sha("a")]);
+  delete github.Gap;
+}
+
 github.Unbumped = repo("Unbumped", { releases: [{ tagName: "1.1.72-GTNH", sha: sha("d") }, { tagName: "1.1.71-GTNH", sha: sha("1") }], tags: ["1.1.72-GTNH", "1.1.71-GTNH"] });
 raw.prepare("INSERT INTO release_snapshot_tags VALUES ('2.9.x', 'Unbumped', '1.1.72-GTNH', '1.1.71-GTNH', '1.1.*', '2026-10-24T00:00:00Z', 'admin', '2026-10-24T00:00:00Z')").run();
 {
@@ -881,7 +916,7 @@ calls = [];
 }
 {
   const bare = new DatabaseSync(":memory:");
-  bare.exec(readFileSync("worker/schema.sql", "utf8").replace(/,\n  release_id[\s\S]*?build_at          TEXT\n\);/, "\n);").replace(/CREATE INDEX IF NOT EXISTS idx_release_tag_feedback_tag[^;]*;/, ""));
+  bare.exec(readFileSync("worker/schema.sql", "utf8").replaceAll("\r\n", "\n").replace(/,\n  release_id[\s\S]*?build_at          TEXT\n\);/, "\n);").replace(/CREATE INDEX IF NOT EXISTS idx_release_tag_feedback_tag[^;]*;/, ""));
   const bareDb = { prepare: (sql) => { let b = []; const api = { bind: (...a) => ((b = a), api), async run() { const r = bare.prepare(sql).run(...b); return { success: true, meta: { changes: r.changes } }; }, async first() { return bare.prepare(sql).get(...b) ?? null; }, async all() { return { results: bare.prepare(sql).all(...b) }; } }; return api; }, async batch(l) { for (const x of l) await x.run(); } };
   const benv = { ...env, DB: bareDb };
   const out = await releaseRun(benv, "admin@example.com", { run: "run-rebuild2", last: true, items: [{ repo: "Rebuilt", tag: "1.0.2", sha: sha("2"), previous: "1.0.1", bump: "patch" }] }, { now: T0 + 21 * 3_600_000, pace: 0 });

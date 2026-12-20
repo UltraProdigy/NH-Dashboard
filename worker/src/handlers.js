@@ -16,6 +16,7 @@
  * with SELECT *, and nothing is written by spreading an object.
  */
 
+import { isPre } from "../../src/shared/release-range.js";
 import { commitAuthor, headline, utcSeconds } from "../../src/shared/commit-rules.js";
 import { stateReason } from "../../src/shared/issue-rules.js";
 import { onCustomProperty, onCustomPropertyValues } from "./property-history.js";
@@ -664,7 +665,23 @@ const HANDLERS = {
 export async function handleEvent(db, event, payload) {
   const handler = HANDLERS[event];
   if (!handler) return { ignored: event };
-  return handler(db, payload);
+  const result = await handler(db, payload);
+  // Fence off an in-flight verify as well as the last completed comparison.
+  // Dev pushes and prereleases cannot move the stable boundary. A tag move
+  // or a release edited into a prerelease can invalidate the current base.
+  if (["commits", "tag_commits", "releases"].includes(result?.table)) {
+    const key = "release-range:" + result.repo;
+    const marker = JSON.stringify({ dirty: crypto.randomUUID() });
+    const pre = event === "release" && isPre({ tagName: result.tag, isPrerelease: payload.release.prerelease });
+    if (result.table === "tag_commits" || pre) {
+      await db.prepare("UPDATE meta SET value = ? WHERE key = ? AND json_extract(value, '$.range.tagName') = ?")
+        .bind(marker, key, result.tag).run();
+    } else {
+      await db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        .bind(key, marker).run();
+    }
+  }
+  return result;
 }
 
 export const HANDLED_EVENTS = Object.keys(HANDLERS);

@@ -1139,20 +1139,17 @@ ten seconds as failed.
   was merged or closed behind a lost delivery comes off.
 - GitHub's own `review:approved` and `review:changes_requested` searches are run.
   A PR the cards should list and don't is added, with its reviews.
-- Every repo's newest published release is compared with `releases`. A release
-  whose delivery never arrived, or that is stuck as a draft, is written.
+- The Worker checks published releases, stable tag commits and default heads.
+  It reuses completed comparisons when the head and stable candidates match.
+  The next ten-minute tick retries incomplete comparisons. This can recover
+  missing commits for the release card without importing them into other panels.
 
-That is about eight API calls a tick. Rows are only written when they differ from
-GitHub, and never over a row with a newer `updated_at`, so it can't undo a
-delivery that landed while it was looking. When it fixes anything, it stamps the
-tables and rebuilds the three instant panels on the spot. Merged PRs get their
-`merge_commit_sha` too, which Needs a release joins on. It does not reach
-commits, so Needs a release can still miss a repo whose `push` never arrived.
-That is still the reconcile's job (see **Not built yet**).
-
-The Dream Panel has a **Verify against GitHub** button in its toolbar for admins.
-It runs the same check right away through `POST /api/verify` on the app Worker
-and says what it fixed, or that everything matched.
+Deploying code leaves the stored panel in place. As an admin, open **Dream
+Panel** and press **Verify against GitHub** in the toolbar. This calls
+`POST /api/verify` and rebuilds all three instant cards even if no rows needed
+repair. Changed output bumps the dashboard version. Check for incomplete
+comparisons in the result. The existing `meta` table holds the comparisons,
+so this needs no migration or bulk commit backfill for tracked repos.
 
 Both cron steps are skipped, and say so in the log, until `GH_APP_PRIVATE_KEY`
 is set. Each cron step catches its own errors, so if GitHub is down the
@@ -1282,29 +1279,19 @@ release.
 
 **Exclude direct commits** starts checked under **Needs a release → Exclusions**.
 Uncheck it to include direct pushes. The shared setting applies to all admins.
-The card counts eligible commits since the last release. Release all uses the
-same list and tags the full branch head.
+The card counts default-branch commits outside the latest published stable
+tag. GitHub prereleases and tags ending in `-pre` never reset it. A dev commit
+only enters the range when it reaches the default branch. Both builds check
+tag ancestry to skip maintenance releases. The Worker also skips saved
+snapshot lines.
 
-The static build pages through the comparison and checks PR associations
-in batches of 25. Unclassified commits still count. If the
-comparison fails, the repo stays visible with an unknown count.
+An estimate (≈) means the commit range or PR associations are unverified.
+A lower bound (≥) counts only the inspected portion of a comparison.
+An unknown count (?) means GitHub could not verify the range.
 
-### Releases made off the default branch
-
-The last release is the default branch's last release. A 2.9.x patch released
-by hand from its own branch, with no snapshot and outside the dashboard, is
-skipped both here and in the predicted tag, so master keeps counting from its
-own release.
-
-- **The card** knows a tag's commit from the tag push (`tag_commits`), and
-  skips a release whose commit isn't in the default branch's stored commits.
-  Run migration `017-tag-commits.sql` once; until then tag pushes are skipped
-  and nothing changes. Releases from before it need a backfill run
-  (`worker/backfill-commits.js`, after the migration) to record their commits.
-- **The predicted tag** asks GitHub directly whether the default branch
-  contains each recent tag, so it needs no migration. A row that skipped one
-  says *Skipped 2.9.5, which isn't on master*; if GitHub couldn't answer, the
-  row picks the last tag as before and says so.
+For **Release all** and a default-branch preview, a newer published prerelease
+in the same version series sets the next number even on dev. Stable
+`1.2.4` followed by `1.2.7-pre` suggests `1.2.8` on the default branch.
 
 ### Exclusions
 
@@ -2296,7 +2283,7 @@ Members get eight chips — Organization, Repositories, Open PRs, Awaiting my
 review, Open issues, Modpack tracker, People, Teams — with the org name taken
 from `state.data.org`. Admins get a second row of four (Org settings, Installed
 apps, Rulesets, Audit log), gated on `isAdmin(state.role)`, because every one of
-them 404s for a member. Refresh data is not here; it is in the sidebar footer.
+them 404s for a member. Admins can verify Dream Panel data from its toolbar.
 
 ## Contributor activity
 

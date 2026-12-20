@@ -238,7 +238,7 @@ console.log("\nneedsRelease");
   addRelease(db, "HasDraft", "v5.0", 40);
   addCommit(db, "HasDraft", 20, { viaPr: 1 });
 
-  // A prerelease *is* a release. A repo that just cut an rc is not waiting.
+  // A prerelease alone supplies no stable baseline.
   addRepo(db, "JustCutRc");
   addRelease(db, "JustCutRc", "v7.0-rc1", 1, { prerelease: true });
   addCommit(db, "JustCutRc", 10, { viaPr: 1 });
@@ -296,7 +296,7 @@ console.log("\nneedsRelease");
   check("a repo with no releases is dropped", !got.NeverReleased);
   check("a draft is not the latest release", Boolean(got.HasDraft));
   check("the draft's tag is not reported", got.HasDraft?.tagName === "v5.0");
-  check("a prerelease counts as a release", !got.JustCutRc);
+  check("a prerelease alone has no stable baseline", !got.JustCutRc);
   check("an archived repo is dropped", !got.Archived);
   check(
     "a stale pushed_at does not drop a repo that has commits",
@@ -342,6 +342,35 @@ console.log("\nneedsRelease");
     sorted.map((r) => `${r.repo}:${r.commitsAhead}`).join(" "),
   );
 
+  db.close();
+}
+
+{
+  const db = blank();
+  const tag = db.prepare("INSERT INTO tag_commits VALUES (?, ?, ?, ?)");
+  addRepo(db, "MasterFix");
+  const stable = addCommit(db, "MasterFix", 20);
+  addRelease(db, "MasterFix", "1.2.4", 12);
+  tag.run("MasterFix", "1.2.4", stable, ago(20));
+  addMergedPr(db, "MasterFix", 1, addCommit(db, "MasterFix", 10));
+  addRelease(db, "MasterFix", "1.2.7-pre", 5);
+  addRelease(db, "MasterFix", "1.2.8", 4, { prerelease: true });
+  const readFix = async () => byRepo(await needsRelease(d1(db), NOW)).MasterFix;
+  const fix = await readFix();
+  check("a later dev prerelease with no known tag cannot hide a master fix",
+    fix?.tagName === "1.2.4" && fix.commitsAhead === 1 && fix.prs[0].number === 1);
+
+  tag.run("MasterFix", "1.2.7-pre", "dev", ago(9));
+  check("dev-only changes do not add to master's count", (await readFix())?.commitsAhead === 1);
+  addCommit(db, "MasterFix", 9, { sha: "dev", viaPr: 1 });
+  addMergedPr(db, "MasterFix", 2, addCommit(db, "MasterFix", 3));
+  const merged = await readFix();
+  check("merging dev never promotes its prerelease to the stable boundary",
+    merged?.tagName === "1.2.4" && merged.commitsAhead === 3);
+  addCommit(db, "MasterFix", 16, { viaPr: 1 });
+  const delayed = await readFix();
+  check("a fix between the tagged commit and publication survives in the unverified estimate",
+    delayed?.commitsAhead === 4 && delayed.commitsAheadApprox && delayed.unverified);
   db.close();
 }
 
@@ -480,8 +509,8 @@ console.log("\nhow far back the store can see");
     JSON.stringify(got.OldRelease),
   );
   check(
-    "a repo walked back past its release is not flagged",
-    got.Deepened?.commitsAheadApprox === false,
+    "a deep walk without a verified comparison is still an estimate",
+    got.Deepened?.commitsAheadApprox === true,
     JSON.stringify(got.Deepened),
   );
   check(

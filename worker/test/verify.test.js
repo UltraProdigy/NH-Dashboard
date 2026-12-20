@@ -333,5 +333,95 @@ const newer = await verifyDreamPanel(env, { reason: "test" });
 check("not rewritten", newer.fixed.prs, []);
 check("still CLOSED", row("SELECT state FROM pull_requests WHERE number = 5000").state, "CLOSED");
 
+console.log("\nstable tag comparisons on the live and static cards");
+{
+  const stable = "1".repeat(40), head = "2".repeat(40), dev = "3".repeat(40);
+  const release = (tagName, oid, days, isPrerelease = false) => ({
+    tagName, isDraft: false, isPrerelease, tagCommit: { oid },
+    createdAt: at(days * 1440), publishedAt: at(days * 1440),
+  });
+  const repo = {
+    name: "GT5-Unofficial", pushedAt: new Date().toISOString(),
+    defaultBranchRef: { name: "master", target: { oid: head } },
+    releases: { nodes: [
+      release("1.2.8", dev, 1, true), release("1.2.7-pre", dev, 2),
+      release("1.1.9", dev, 3), release("1.2.4", stable, 4),
+    ] },
+  };
+  let partial = false;
+  routes["POST /graphql"] = (u, body) => {
+    if (body.query.includes("releases(")) {
+      if (body.variables.repo) return { data: { repository: repo } };
+      return { data: { organization: { repositories: { pageInfo: {}, nodes: [repo] } } } };
+    }
+    if (body.query.includes("associatedPullRequests")) {
+      return { data: { repository: {
+        c0: { associatedPullRequests: { totalCount: 1, nodes: [{ number: 42, title: "Fix", author: { login: "Dream" } }] } },
+        c1: { associatedPullRequests: { totalCount: 0, nodes: [] } },
+      } } };
+    }
+    return relabel(u, body);
+  };
+  routes["GET /compare/"] = (url) => {
+    if (url.includes(dev + "...")) return { status: 200, body: { status: "diverged", ahead_by: 4, commits: [] } };
+    if (!url.includes(stable + "..." + head)) return { status: 404 };
+    if (url.includes("&page=2")) return { status: 403 };
+    return { status: 200, body: { status: "ahead", ahead_by: 2, commits: partial
+      ? [{ sha: dev }] : [{ sha: dev }, { sha: head }] } };
+  };
+  const readPanel = () => JSON.parse(row("SELECT json FROM panel_cache WHERE name = 'needsRelease'").json);
+  const readLive = async () => {
+    const check = await verifyDreamPanel(env, { reason: "button" });
+    return check.rebuilt.includes("needsRelease") && readPanel()[0];
+  };
+  const live = await readLive();
+  check("Verify recovers merged changes missing from D1, skipping a maintenance tag and both kinds of pre",
+    [live?.tagName, live?.commitsAhead, live?.prs?.[0]?.number, live?.directCommits, live?.commitsAheadApprox],
+    ["1.2.4", 2, 42, 1, false]);
+  raw.exec("UPDATE panel_cache SET json = '[]' WHERE name = 'needsRelease'");
+  check("manual verification rebuilds even if no database repairs are due", (await readLive())?.commitsAhead, 2);
+
+  process.argv.push("--no-cache");
+  process.env.GITHUB_TOKEN = "fixture";
+  const { needsRelease } = await import("../../src/panels/needsRelease.js");
+  const [built] = await needsRelease();
+  check("the static build uses the same stable range and PRs", [built?.tagName, built?.commitsAhead, built?.prs?.[0]?.number, built?.directCommits],
+    ["1.2.4", 2, 42, 1]);
+  partial = true;
+  const [short] = await needsRelease();
+  check("a failed second page cannot turn ahead_by into an exact eligible count", [short?.commitsAhead, short?.commitsAheadApprox], [1, true]);
+  const { handleEvent } = await import("../src/handlers.js");
+  const { needsRelease: stored } = await import("../src/panels/releases.js");
+  const repository = { name: repo.name, default_branch: "master" };
+  await handleEvent(db, "push", { repository, ref: "refs/heads/dev", commits: [{ id: dev, timestamp: at(1) }] });
+  await handleEvent(db, "release", { repository, action: "published", release: { tag_name: "1.2.9-pre", published_at: at(1) } });
+  check("a dev push or prerelease leaves the verified master range intact", (await stored(db))[0]?.commitsAhead, 2);
+  await handleEvent(db, "push", { repository, ref: "refs/heads/master", commits: [{ id: head, timestamp: at(2) }] });
+  check("a master push invalidates a previous exact answer before verification", (await stored(db))[0]?.unverified, true);
+  const { verifyReleasePush } = await import("../src/verify.js");
+  await verifyReleasePush(env, repo.name);
+  const liveShort = (await stored(db))[0];
+  check("partial live comparisons count only inspected commits", [liveShort?.tagName, liveShort?.commitsAhead, liveShort?.commitsAheadApprox, liveShort?.prs?.[0]?.number], ["1.2.4", 1, true, 42]);
+  partial = false;
+  check("the next verification retries a partial range", (await readLive())?.commitsAhead, 2);
+  await handleEvent(db, "release", { repository, action: "published", release: { tag_name: "1.2.10", published_at: at(1) } });
+  check("a new stable release invalidates the old range immediately", await stored(db), []);
+  raw.prepare("INSERT INTO release_snapshot_tags VALUES ('old', ?, '1.1.9', '1.1.4', '1.1.*', ?, 'admin', ?)").run(repo.name, at(10 * 1440), at(1));
+  calls = [];
+  check("a snapshot maintenance release is skipped even before the ancestry check", (await readLive())?.tagName, "1.2.4");
+  check("no comparison against the snapshot line", calls.some((c) => c.includes(dev + "...")), false);
+  const next = routes["POST /graphql"];
+  const first = repo.releases;
+  repo.releases = { nodes: first.nodes.slice(0, 2), pageInfo: { hasNextPage: true, endCursor: "more" } };
+  routes["POST /graphql"] = (url, body) => body.variables.cursor === "more"
+    ? { data: { repository: { releases: { nodes: first.nodes.slice(2) } } } }
+    : next(url, body);
+  check("a full page of prereleases cannot hide the stable tag", [(await readLive())?.tagName, (await needsRelease())[0]?.tagName], ["1.2.4", "1.2.4"]);
+  repo.releases = first;
+  routes["POST /graphql"] = next;
+  repo.defaultBranchRef.target.oid = stable;
+  check("dev-only changes leave an unchanged master off both cards", [await needsRelease(), await readLive()], [[], undefined]);
+}
+
 console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed ? 1 : 0);

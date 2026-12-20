@@ -240,8 +240,7 @@ CREATE TABLE IF NOT EXISTS releases (
   PRIMARY KEY (repo, tag_name)
 );
 
--- Prereleases are deliberately not excluded here or in the panel: a repo that
--- just cut an rc is not a repo needing a release.
+-- Keep prereleases for version selection. Only stable releases bound the card.
 CREATE INDEX IF NOT EXISTS idx_releases_repo ON releases (repo, published_at DESC);
 
 -- The commit each tag points at, from tag pushes. A release on a commit that

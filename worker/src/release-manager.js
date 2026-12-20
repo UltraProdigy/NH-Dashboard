@@ -1,3 +1,4 @@
+import { isPre } from "../../src/shared/release-range.js";
 import { appReady, installationToken, nextPage, rest } from "./github.js";
 import { orgManagerReady, orgManagerToken } from "./org-manager.js";
 import { LOG_NAME } from "./event-log.js";
@@ -15,6 +16,7 @@ import {
   parseTag,
   planTag,
   ruleFrom,
+  seriesOf,
   validTagName,
 } from "../../web/js/release-tags.js";
 
@@ -139,7 +141,7 @@ const FIELDS = `
   name
   isArchived
   defaultBranchRef { name target { oid } }
-  releases(first: 10, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { tagName isDraft isPrerelease publishedAt tagCommit { oid } } }
+  releases(first: 100, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { tagName isDraft isPrerelease publishedAt tagCommit { oid } } }
   refs(refPrefix: "refs/tags/", first: 100, orderBy: { field: TAG_COMMIT_DATE, direction: DESC }) { nodes { name } }`;
 
 async function lookUp(token, org, rows) {
@@ -188,7 +190,7 @@ async function lookUpAll(env, rows) {
 }
 
 function lastOf(repo, fits) {
-  const released = repo.releases.nodes.find((r) => !r.isDraft && fits(r.tagName));
+  const released = repo.releases.nodes.find((r) => !r.isDraft && r.publishedAt && fits(r.tagName));
   if (released) return { tag: released.tagName, sha: released.tagCommit?.oid ?? null };
   const ref = repo.refs.nodes.find((t) => fits(t.name));
   return ref ? { tag: ref.name, sha: null } : { tag: null, sha: null };
@@ -282,11 +284,13 @@ async function walkBranches(env, rows, found) {
 
 const ON_DEFAULT = new Set(["BEHIND", "IDENTICAL"]);
 const COMPARE_ROUND = 3;
-const COMPARE_MAX = 10;
+const COMPARE_MAX = 100;
 
 function candidates(repo) {
   const fits = fitsFor(repo.name);
-  const released = repo.releases.nodes.filter((r) => !r.isDraft && fits(r.tagName)).map((r) => ({ tag: r.tagName, oid: r.tagCommit?.oid ?? null }));
+  const released = repo.releases.nodes
+    .filter((r) => !r.isDraft && r.publishedAt && fits(r.tagName) && (DATED_REPOS.has(repo.name) || !isPre(r)))
+    .map((r) => ({ tag: r.tagName, oid: r.tagCommit?.oid ?? null }));
   const list = released.length ? released : repo.refs.nodes.filter((t) => fits(t.name)).map((t) => ({ tag: t.name, oid: null }));
   return list.slice(0, COMPARE_MAX);
 }
@@ -306,13 +310,13 @@ function compareQuery(asks) {
 }
 
 // Release tags the default branch doesn't contain, newest first until one it does.
-async function offDefault(env, rows, found) {
+async function offDefault(env, rows, found, lines) {
   const out = new Map();
   const todo = [];
   rows.forEach((row, i) => {
     const repo = found[i];
     if (!repo || repo.failed || repo.isArchived || row.snapshot || onBranch(repo, row) || !repo.defaultBranchRef?.name) return;
-    const list = candidates(repo);
+    const list = candidates(repo).filter((c) => !snapshotOwner(lines?.get(row.repo), c.tag));
     if (!list.length || list[0].oid === repo.defaultBranchRef.target?.oid) return;
     out.set(i, { tags: new Set(), failed: null });
     todo.push({ i, repo, list, at: 0 });
@@ -341,7 +345,11 @@ async function offDefault(env, rows, found) {
         const got = data[`r${n}`]?.defaultBranchRef ?? {};
         for (let k = 0; k < t.ask.length; k++) {
           const status = got[`c${k}`]?.status;
-          if (t.ask[k].oid === head || !status || ON_DEFAULT.has(status)) return;
+          if (t.ask[k].oid === head || ON_DEFAULT.has(status)) return;
+          if (!status) {
+            out.get(t.i).failed = "no comparison returned";
+            return;
+          }
           out.get(t.i).tags.add(t.ask[k].tag);
         }
         if (t.at + t.ask.length < t.list.length) next.push({ ...t, at: t.at + t.ask.length });
@@ -363,9 +371,11 @@ function defaultLast(repo, lines, off) {
   return { ...last, note: [`Skipped ${skipped}, which isn't on ${where}, so this counts from ${last.tag}`, last.note].filter(Boolean).join(". ") };
 }
 
+const snapshotOwner = (lines, tag) => lines?.find((l) => l.series && tag !== l.base && inSeries(l.series, tag));
+
 function lineLast(repo, fits, lines) {
   const plain = lastOf(repo, fits);
-  const owner = (t) => lines?.find((l) => l.series && t !== l.base && inSeries(l.series, t));
+  const owner = (t) => snapshotOwner(lines, t);
   const line = plain.tag ? owner(plain.tag) : null;
   if (!line) return { ...plain, note: null };
   const other = lastOf(repo, (t) => fits(t) && !owner(t));
@@ -384,7 +394,30 @@ function snapshotLast(row, walked, snap) {
   return { tag: snap.tag, sha: null, newer: null, note: `The newest tag on ${row.branch} is ${w}, not the snapshot's ${snap.tag}` };
 }
 
+// Compare stable releases to establish the default branch's version line.
+// A published dev prerelease can reserve a newer number on that line even
+// when its commit has never reached the branch we will tag.
+function versionLast(repo, lines, off) {
+  if (DATED_REPOS.has(repo.name)) return defaultLast(repo, lines, off);
+  const releases = repo.releases.nodes.filter((r) => !r.isDraft && r.publishedAt && parseTag(r.tagName));
+  const stable = releases.filter((r) => !isPre(r));
+  if (!releases.length) return defaultLast(repo, lines, off);
+  if (!stable.length) return lineLast(repo, parseTag, lines);
+
+  const base = defaultLast({ ...repo, releases: { nodes: stable }, refs: { nodes: [] } }, lines, off);
+  if (!base.tag || off?.tags.has(base.tag)) return { tag: null, sha: null, note: base.note };
+  const series = seriesOf(base.tag);
+  for (const r of releases) {
+    if (r.tagName === base.tag) break;
+    if (!isPre(r) || !inSeries(series, r.tagName)) continue;
+    if (snapshotOwner(lines, r.tagName)) continue;
+    return { tag: r.tagName, sha: r.tagCommit?.oid ?? null, note: null };
+  }
+  return base;
+}
+
 function branchLast(repo, row, walked, lines, off) {
+  if (!row.snapshot && !onBranch(repo, row)) return versionLast(repo, lines, off);
   const repoWide = defaultLast(repo, lines, off);
   if (!walked || walked.none) return repoWide;
   if (walked.tag) {
@@ -526,7 +559,7 @@ export async function releasePreview(env, list, { now = Date.now() } = {}) {
   let planned;
   try {
     const found = await lookUpAll(env, rows);
-    const [walked, off] = await Promise.all([walkBranches(env, rows, found), offDefault(env, rows, found)]);
+    const [walked, off] = await Promise.all([walkBranches(env, rows, found), offDefault(env, rows, found, lines)]);
     planned = await checkBranches(env, rows.map((row, i) => plan(row, found[i], learned, now, walked.get(i), lines.get(row.repo), off.get(i))));
   } catch (err) {
     return { status: 502, body: { error: `Couldn't read the repos from GitHub: ${short(err)}` } };
@@ -699,8 +732,8 @@ async function whoReleased(db, repo, tag) {
 async function recheck(env, items, now) {
   const rows = items.map((it) => ({ repo: it.repo, branch: it.branch, snapshot: it.snapshot }));
   const found = await lookUpAll(env, rows);
-  const [walked, off] = await Promise.all([walkBranches(env, rows, found), offDefault(env, rows, found)]);
   const lines = await snapshotLines(env.DB, items.map((it) => it.repo)).catch(() => null);
+  const [walked, off] = await Promise.all([walkBranches(env, rows, found), offDefault(env, rows, found, lines)]);
   const out = new Map();
   for (let i = 0; i < items.length; i++) {
     const it = items[i];

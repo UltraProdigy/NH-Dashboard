@@ -238,7 +238,7 @@ export const repoModules = {
       const release = rel
         ? `<div class="kpis" style="margin:18px -14px 0">
              ${kpi("Last release", `<a href="${safeUrl(rel.releaseUrl)}" target="_blank" rel="noopener" style="font-size:18px">${esc(rel.tagName)}</a>`,
-                   `${rel.commitsAheadApprox ? "at least " : ""}${fmt(rel.commitsAhead ?? "?")} eligible ${rel.commitsAhead === 1 ? "commit" : "commits"} on ${esc(rel.defaultBranch)}`)}
+                   `${rel.unverified ? "estimated " : rel.commitsAheadApprox ? "at least " : ""}${fmt(rel.commitsAhead ?? "?")} eligible ${rel.commitsAhead === 1 ? "commit" : "commits"} on ${esc(rel.defaultBranch)}`)}
              ${kpi("Released", age(rel.daysSinceRelease), rel.isPrerelease ? "prerelease" : "")}
            </div>`
         : `<div class="hint" style="margin-top:18px">No pending release after exclusions.</div>`;

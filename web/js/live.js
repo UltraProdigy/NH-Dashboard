@@ -54,12 +54,7 @@ import { panelsFor } from "./roles.js";
  * and production now reads `unknownReason: 0` with `notPlanned` back at the
  * build's 5,105.
  *
- * Where they still differ from the build, and it is worth knowing before
- * trusting a number: `needsRelease` compares commit *dates* against a release,
- * because a release webhook carries no tag SHA, while the Node panel compares
- * *ancestry* (`tagSha...headSha`). The two agree until a tag is cut from an
- * older commit — three repos at last count, where the card reads low or omits
- * the repo. `docs/Calculations.md` has the detail.
+ * Needs a release marks D1 estimates separately from partial GitHub comparisons.
  *
  * `drilldown` has one of its own, and it is the schema rather than a query:
  * `prFieldCoverage` reports complete coverage because D1 cannot represent the
