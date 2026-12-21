@@ -349,10 +349,16 @@ console.log("\nstable tag comparisons on the live and static cards");
     ] },
   };
   let partial = false;
+  const sweeps = [];
   routes["POST /graphql"] = (u, body) => {
     if (body.query.includes("releases(")) {
       if (body.variables.repo) return { data: { repository: repo } };
-      return { data: { organization: { repositories: { pageInfo: {}, nodes: [repo] } } } };
+      sweeps.push(body.query);
+      const nodes = body.query.includes("tagCommit") ? [repo] : [{
+        ...repo,
+        releases: { ...repo.releases, nodes: repo.releases.nodes.map(({ tagCommit, ...r }) => r) },
+      }];
+      return { data: { organization: { repositories: { pageInfo: {}, nodes } } } };
     }
     if (body.query.includes("associatedPullRequests")) {
       return { data: { repository: {
@@ -419,6 +425,10 @@ console.log("\nstable tag comparisons on the live and static cards");
   check("a full page of prereleases cannot hide the stable tag", [(await readLive())?.tagName, (await needsRelease())[0]?.tagName], ["1.2.4", "1.2.4"]);
   repo.releases = first;
   routes["POST /graphql"] = next;
+  sweeps.length = 0;
+  await readLive();
+  check("the org sweep leaves tag commits to the per-repo lookup",
+    sweeps.length > 0 && sweeps.every((q) => !q.includes("tagCommit")), true);
   repo.defaultBranchRef.target.oid = stable;
   check("dev-only changes leave an unchanged master off both cards", [await needsRelease(), await readLive()], [[], undefined]);
 }

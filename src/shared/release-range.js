@@ -6,6 +6,12 @@ export const releaseFields = `
   nodes { tagName publishedAt createdAt url isDraft isPrerelease tagCommit { oid } }
 `;
 
+// tagCommit is what pushes an org-wide sweep past GitHub's 10s GraphQL limit.
+export const releaseListFields = `
+  pageInfo { hasNextPage endCursor }
+  nodes { tagName publishedAt createdAt url isDraft isPrerelease }
+`;
+
 export function published(releases) {
   return releases.filter((r) => !r.isDraft && r.publishedAt)
     .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));

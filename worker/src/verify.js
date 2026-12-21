@@ -12,7 +12,7 @@
  *   - verify stable tags against default heads, even for missed pushes.
  */
 
-import { isPre, published, releaseFields, stableRange } from "../../src/shared/release-range.js";
+import { isPre, published, releaseFields, releaseListFields, stableRange } from "../../src/shared/release-range.js";
 import { inSeries } from "../../web/js/release-tags.js";
 import { scopedDb } from "./scope.js";
 import { PR_COLUMNS, PR_FIELDS, prValues, reviewsTruncated } from "../../src/shared/pr-fields.js";
@@ -42,15 +42,27 @@ const REPO_FIELDS = `
 const RELEASES = `
   query($org: String!, $cursor: String) {
     organization(login: $org) {
-      repositories(first: 100, after: $cursor) {
+      repositories(first: 50, after: $cursor) {
         pageInfo { hasNextPage endCursor }
         nodes {
-          ${REPO_FIELDS}
+          name
+          defaultBranchRef { name target { oid } }
+          releases(first: 20, orderBy: { field: CREATED_AT, direction: DESC }) {
+            ${releaseListFields}
+          }
         }
       }
     }
   }
 `;
+
+const REPO = `
+  query($org: String!, $repo: String!) {
+    repository(owner: $org, name: $repo) { ${REPO_FIELDS} }
+  }
+`;
+
+const hasTagCommits = (repo) => repo.releases.nodes.every((r) => "tagCommit" in r);
 
 const REVIEW_PANELS = ["approvedUnmerged", "changesRequested"];
 const MAX_PAGES = 4;
@@ -246,14 +258,16 @@ async function checkRanges(db, token, org, inputs, repos, remaining = 200) {
     const branch = repo.defaultBranchRef.name;
     const eligible = (r) => !lines.some((s) => r.tagName !== s.base_tag && r.publishedAt > s.since && inSeries(s.series, r.tagName));
     const candidates = published(repo.releases.nodes).filter((r) => !isPre(r) && eligible(r));
-    const key = JSON.stringify([branch, head, lines, candidates.map((r) => [r.tagName, r.tagCommit?.oid, r.publishedAt])]);
+    const key = JSON.stringify([branch, head, lines, candidates.map((r) => [r.tagName, r.publishedAt])]);
     const cached = JSON.parse(previous);
     if (cached?.key === key && !cached.range?.commitsAheadApprox && !cached.range?.unverified) return;
-    const needsRequest = candidates.length ? candidates[0].tagCommit?.oid !== head : repo.releases.pageInfo?.hasNextPage;
+    const full = hasTagCommits(repo);
+    const needsRequest = !full || (candidates.length ? candidates[0].tagCommit?.oid !== head : repo.releases.pageInfo?.hasNextPage);
     let range;
     if (remaining > 0 || !needsRequest) {
       try {
-        range = await stableRange(api, repo, eligible);
+        const detailed = full ? repo : (await api.graphql(REPO, { org, repo: repo.name })).repository;
+        if (detailed?.defaultBranchRef?.target?.oid === head) range = await stableRange(api, detailed, eligible);
       } catch (err) {
         console.warn(`Release history unavailable for ${repo.name}: ${err.message}`);
       }
@@ -286,9 +300,7 @@ export async function verifyReleasePush(env, name) {
   if (!JSON.parse(inputs.get(name)?.previous ?? "null")?.dirty) return;
   const token = await installationToken(env);
   const org = env.GITHUB_ORG ?? "GTNewHorizons";
-  const data = await graphql(token, `query($org: String!, $repo: String!) {
-    repository(owner: $org, name: $repo) { ${REPO_FIELDS} }
-  }`, { org, repo: name });
+  const data = await graphql(token, REPO, { org, repo: name });
   if (data.repository) await checkRanges(env.DB, token, org, inputs, [data.repository], 12);
 }
 
