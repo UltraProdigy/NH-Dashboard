@@ -116,3 +116,12 @@ tr:hover .wh-quick, .wh-quick:focus { opacity: 1; }
 .wh-mirror-foot .daily-go { margin-left: auto; }
 .wh-mirror-row:has(input:disabled) { opacity: .5; }
 .wh-mirror-foot .sub { font-size: 12px; }
+
+.wh-pings { display: flex; flex-direction: column; gap: 10px; }
+.wh-ping { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wh-ping select {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+  color: var(--text); font: inherit; font-size: 12.5px; padding: 6px 8px;
+}
+.wh-ping .wh-text { flex: 1 1 260px; min-height: 0; resize: none; padding: 6px 10px; }
+.wh-ping-note { flex-basis: 100%; font-size: 11.5px; }

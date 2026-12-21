@@ -3784,6 +3784,26 @@ So a public delivery ends up in one of three places, recorded on the log entry
 as `to`: `public`, `admin` or `null`. The log shows mirrored ones as
 `admin · <reason>`, with a **To admin** filter.
 
+### Pings
+
+Each webhook's rules can mention Discord users when an event is sent to its
+own channel. Stored as `pings` in the rules, keyed by `event` (any action) or
+`event:action`, each holding up to 25 Discord user IDs; both keys add up, so
+`repository` and `repository:created` can ping different people. On the admin
+webhook `push` means a force push to the default branch. A delivery the rules
+drop, or mirror to the admin channel, pings no one.
+
+Admin cards carry the mentions in the card's own message. Discord's `/github`
+endpoint can't mention anyone, so a public delivery is followed by a short
+message to the plain webhook URL with the mentions and the summary line. Both
+set `allowed_mentions` to exactly those users. A failed ping is recorded on
+the log entry (`ping: { ids, discord }`, shown as an `@n` pill) but never fails
+the delivery, so GitHub doesn't redeliver it.
+
+The IDs are typed in by hand for now (the **Pings** card). They're meant to be
+picked from a GitHub login to Discord member list later; since the rules store
+plain IDs, only the card has to change.
+
 ### The admin webhook
 
 A second org webhook posts to `https://nh-discord-relay.gtnh.workers.dev/admin`,
@@ -3791,7 +3811,7 @@ signed with `GITHUB_ADMIN_WEBHOOK_SECRET` (or `GITHUB_WEBHOOK_SECRET` when that
 isn't set). Discord's `/github` endpoint ignores most of these events, so the
 relay draws each one itself (`worker/src/admin-cards.js`) as an embed and posts
 it to the admin channel's plain webhook URL. Every card links to what changed,
-names who did it, and never pings anyone.
+names who did it, and pings no one unless a ping rule says to (see **Pings**).
 
 | Event | Card links to |
 |---|---|
@@ -3857,6 +3877,9 @@ has been seen.
   of the default. **Use the default events** removes it again.
 - **Senders & branches**: the sender list, Drop bots and the push branch rule,
   for every repo.
+- **Pings**: one row per ping rule, with the event, the action (or any) and
+  the IDs. Bad IDs and rules that can never fire (event unticked, action off)
+  are flagged. Discord's Developer Mode gives **Copy User ID**.
 - **Recent deliveries**: the last 500 deliveries with what happened to each:
   sent, dropped and why, or the status Discord answered with. Hovering a row
   gives **Untick repo**, **Drop action** (default list) and **…for this repo**

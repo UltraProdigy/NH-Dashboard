@@ -26,11 +26,15 @@ export const EMPTY_RULES = Object.freeze({
   events: {},
   repoEvents: {},
   mirror: Object.freeze({ on: true, skip: Object.freeze([]) }),
+  pings: Object.freeze({}),
 });
 
 const NAME = /^[a-z][a-z0-9_]{0,59}$/;
 const REPO = /^[A-Za-z0-9._-]{1,100}$/;
 const MAX_LIST = 2000;
+const PING_KEY = /^[a-z][a-z0-9_]{0,59}(:[a-z][a-z0-9_]{0,59})?$/;
+export const DISCORD_ID = /^\d{17,20}$/;
+export const MAX_PING_IDS = 25;
 
 const strings = (value) =>
   (Array.isArray(value) ? value : [])
@@ -70,6 +74,22 @@ export function normalizeMirror(raw) {
   return { on: m.on !== false, skip: MIRROR_REASONS.filter((k) => skip.has(k)) };
 }
 
+// Keyed by "event" (every action) or "event:action"; the values are Discord user IDs.
+export function normalizePings(raw) {
+  const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const pings = {};
+  for (const key of Object.keys(source).filter((k) => PING_KEY.test(k)).sort().slice(0, 500)) {
+    const ids = [...new Set(strings(source[key]).filter((id) => DISCORD_ID.test(id)))].slice(0, MAX_PING_IDS);
+    if (ids.length) pings[key] = ids;
+  }
+  return pings;
+}
+
+export function pingsFor(pings, facts) {
+  const ids = [...(pings?.[facts.event] ?? []), ...(facts.action ? pings?.[`${facts.event}:${facts.action}`] ?? [] : [])];
+  return [...new Set(ids)];
+}
+
 export function normalizeRules(raw) {
   const r = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const repoEvents = {};
@@ -86,6 +106,7 @@ export function normalizeRules(raw) {
     events: normalizeEvents(r.events),
     repoEvents,
     mirror: normalizeMirror(r.mirror),
+    pings: normalizePings(r.pings),
   };
 }
 
@@ -124,7 +145,7 @@ export function decider(raw, hook = "public") {
   const admin = hookOf(hook) === "admin";
   return (facts) => {
     const { send, reason } = passes(facts);
-    if (send) return { to: admin ? "admin" : "public", reason: null };
+    if (send) return { to: admin ? "admin" : "public", reason: null, ping: pingsFor(rules.pings, facts) };
     if (admin || !rules.mirror.on || rules.mirror.skip.includes(mirrorKind(reason))) return { to: null, reason };
     return { to: "admin", reason };
   };

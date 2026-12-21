@@ -1,7 +1,7 @@
 import { verifySignature } from "./signature.js";
 import { summarise } from "./event-log.js";
 import { factsOf, forcedToDefault, RELAY_NAME } from "./relay-rules.js";
-import { adminCard } from "./admin-cards.js";
+import { adminCard, pingMessage, withPing } from "./admin-cards.js";
 import { DiscordRelay } from "./discord-relay.js";
 
 export { DiscordRelay };
@@ -160,15 +160,27 @@ export async function handleRelay(request, env, ctx, opts = {}) {
     return json({ ok: true, sent: false, to: null, reason: decision.reason });
   }
 
-  const out = decision.to === "public"
-    ? await forward(env.DISCORD_WEBHOOK_URL, { event, delivery, userAgent: request.headers.get("user-agent"), raw }, opts)
-    : card
-      ? await postCard(env.DISCORD_ADMIN_WEBHOOK_URL, card.message, opts)
-      : await forward(env.DISCORD_ADMIN_WEBHOOK_URL, { event, delivery, userAgent: request.headers.get("user-agent"), raw }, opts);
+  const ping = Array.isArray(decision.ping) ? decision.ping : [];
+  const target = decision.to === "public" ? env.DISCORD_WEBHOOK_URL : env.DISCORD_ADMIN_WEBHOOK_URL;
+  const inCard = Boolean(card) && decision.to === "admin";
+  const out = inCard
+    ? await postCard(target, withPing(card.message, ping), opts)
+    : await forward(target, { event, delivery, userAgent: request.headers.get("user-agent"), raw }, opts);
   (out.ok ? console.log : console.error)(JSON.stringify({ ...base, to: decision.to, sent: out.ok, discord: out.discord, detail: out.detail }));
 
+  // A failed ping is logged but never fails the delivery, or GitHub's redelivery would post the event twice.
+  let pinged = null;
+  if (ping.length) {
+    pinged = !out.ok ? { discord: "not sent", detail: "the notification itself failed" }
+      : inCard ? { discord: out.discord }
+      : await postCard(target, pingMessage(ping, summary.text), opts);
+    if (pinged.ok === false) console.error(JSON.stringify({ ...base, at: "ping", discord: pinged.discord, detail: pinged.detail }));
+  }
+
   if (stub && decision.logged) {
-    later(stub.fetch("https://relay/outcome", { method: "POST", body: JSON.stringify({ id: decision.id, discord: out.discord, detail: out.detail }) }), "outcome");
+    const outcome = { id: decision.id, discord: out.discord, detail: out.detail };
+    if (pinged) outcome.ping = { discord: pinged.discord, detail: pinged.detail };
+    later(stub.fetch("https://relay/outcome", { method: "POST", body: JSON.stringify(outcome) }), "outcome");
   }
 
   // A missing admin URL is a setting, not something GitHub redelivering would fix.

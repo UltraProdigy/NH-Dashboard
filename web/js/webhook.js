@@ -34,6 +34,8 @@ const FEEDS = [["public", "Public channel"], ["admin", "Admin channel"]];
 
 const lower = (s) => String(s ?? "").toLowerCase();
 const listOf = (text) => String(text ?? "").split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
+const DISCORD_ID = /^\d{17,20}$/;
+const idsOf = (text) => String(text ?? "").split(/[\s,]+/).filter(Boolean);
 
 function canonEvents(events) {
   const out = {};
@@ -42,6 +44,13 @@ function canonEvents(events) {
     if (rule?.off) out[name] = { off: true };
     else if (rule?.drop?.length) out[name] = { drop: [...new Set(rule.drop)].sort() };
   }
+  return out;
+}
+
+// Blank rows and bad IDs stay in the draft so a refresh doesn't wipe them; the relay drops them on save.
+function canonPings(pings) {
+  const out = {};
+  for (const key of Object.keys(pings ?? {}).sort()) out[key] = [...new Set(pings[key] ?? [])];
   return out;
 }
 
@@ -65,6 +74,7 @@ function canon(rules) {
       on: rules?.mirror?.on !== false,
       skip: MIRROR_REASONS.map(([k]) => k).filter((k) => (rules?.mirror?.skip ?? []).includes(k)),
     },
+    pings: canonPings(rules?.pings),
   };
 }
 
@@ -389,6 +399,68 @@ function sendersCard() {
   </section>`;
 }
 
+const splitKey = (key) => {
+  const [event, action = ""] = key.split(":");
+  return { event, action };
+};
+const pingOrder = (a, b) => (EVENT_ORDER.get(splitKey(a).event) ?? 1000) - (EVENT_ORDER.get(splitKey(b).event) ?? 1000) || a.localeCompare(b);
+
+function pingWarning(event, action) {
+  const rule = draft.events[event];
+  if (rule?.off) return "This event is unticked, so it never pings.";
+  if (action && rule?.drop?.includes(action)) return "This action is switched off, so it never pings.";
+  return "";
+}
+
+function pingRow(key, names) {
+  const { event, action } = splitKey(key);
+  const ids = draft.pings[key] ?? [];
+  const events = names.includes(event) ? names : [event, ...names];
+  const actions = [...actionsOf(event)];
+  if (action && !actions.includes(action)) actions.push(action);
+  const bad = ids.filter((id) => !DISCORD_ID.test(id));
+  const warn = pingWarning(event, action);
+  const options = events.map((e) => `<option value="${esc(e)}"${e === event ? " selected" : ""}>${esc(evLabel(e))}</option>`).join("");
+  const actionSelect = actions.length
+    ? `<select data-wh-ping-action="${esc(key)}"><option value="">Any action</option>${actions.map((a) => `<option value="${esc(a)}"${a === action ? " selected" : ""}>${esc(actionLabel(a))}</option>`).join("")}</select>`
+    : "";
+  return `<div class="wh-ping">
+    <select data-wh-ping-event="${esc(key)}">${options}</select>${actionSelect}
+    <input type="text" class="wh-text" data-wh-ping-ids="${esc(key)}" data-wh-caret="ping-${esc(key)}" value="${esc(ids.join(", "))}" placeholder="Discord user IDs, comma-separated" spellcheck="false" autocomplete="off">
+    <button type="button" class="ghost wh-mini" data-wh-ping-remove="${esc(key)}">Remove</button>
+    ${bad.length ? `<span class="sub wh-bad wh-ping-note">Not a Discord user ID: ${esc(bad.join(", "))}</span>` : ""}
+    ${warn ? `<span class="sub wh-bad wh-ping-note">${esc(warn)}</span>` : ""}
+  </div>`;
+}
+
+function pingsCard() {
+  const { names } = listedEvents(draft.events);
+  const keys = Object.keys(draft.pings).sort(pingOrder);
+  const channel = feed === "admin" ? "admin" : "public";
+  return `<section class="card wh-card" style="--span:12">
+    <header><h2>Pings</h2><span class="sub">Mentions people in the ${channel} channel when one of these is sent there</span>
+      <span class="wh-actions"><button type="button" class="ghost wh-mini" data-wh-ping-add>Add a ping</button></span></header>
+    <div class="body wh-pings" data-wh-pings>${keys.length ? keys.map((k) => pingRow(k, names)).join("") : `<div class="empty">No one is pinged.</div>`}</div>
+    <p class="hint wh-foot">In Discord, turn on Developer Mode, then right-click someone and Copy User ID.${feed === "public" ? " Deliveries mirrored to the admin channel don't ping." : ""} The repo and sender rules still apply, and a repo's own events replace the default ones.</p>
+  </section>`;
+}
+
+function rekeyPing(from, to) {
+  if (from === to) return;
+  const ids = draft.pings[from] ?? [];
+  delete draft.pings[from];
+  draft.pings[to] = [...new Set([...(draft.pings[to] ?? []), ...ids])];
+}
+
+function pingPill(d) {
+  const n = d.ping?.ids?.length;
+  if (!n) return "";
+  const ok = Number(d.ping.discord) >= 200 && Number(d.ping.discord) < 300;
+  const bad = !ok && d.ping.discord !== "pending";
+  const title = `${bad ? `Ping failed: ${d.ping.detail ?? d.ping.discord}. ` : ""}Pinged ${d.ping.ids.join(", ")}`;
+  return ` <span class="pill ${bad ? "fail" : "draft"}" title="${esc(title)}">@${n}</span>`;
+}
+
 const why = (reason) => REASONS[reason] ?? reason ?? "";
 
 function resultPill(d) {
@@ -445,7 +517,7 @@ function logCard() {
       <td>${d.repo ? `<span class="repo">${esc(d.repo)}</span>${d.private ? ` <span class="pill draft">private</span>` : ""}` : `<span class="sub">org</span>`}</td>
       <td>${d.sender ? `<span class="namelink">${avatar(d.sender, 16)}<span>${esc(d.sender)}</span></span>` : ""}</td>
       <td class="wh-text-cell">${text}</td>
-      <td class="wh-result">${resultPill(d)}${after}</td>
+      <td class="wh-result">${resultPill(d)}${pingPill(d)}${after}</td>
       <td class="wh-quickcell">${quick.join("")}</td>
     </tr>`;
   });
@@ -474,7 +546,7 @@ function bodyHtml() {
   return `<div class="wh" data-wh>
     ${failed ? `<div class="error">${esc(failed)}</div>` : ""}
     <div class="wh-bar" data-wh-bar>${barHtml()}</div>
-    <div class="grid">${statusCard()}${reposCard()}${eventsCard()}${sendersCard()}${logCard()}</div>
+    <div class="grid">${statusCard()}${reposCard()}${eventsCard()}${sendersCard()}${pingsCard()}${logCard()}</div>
     ${mirrorOpen && feed === "public" ? mirrorModal() : ""}
   </div>`;
 }
@@ -682,6 +754,13 @@ function wire() {
       repoQuery = e.target.value;
       return paintRepoList();
     }
+    const pingKey = e.target.dataset?.whPingIds;
+    if (pingKey) {
+      draft.pings[pingKey] = idsOf(e.target.value);
+      changed({ full: false });
+      replaceCard("[data-wh-pings]", pingsCard());
+      return restoreCaret();
+    }
     const field = e.target.dataset?.whField;
     if (!field) return;
     draft[field] = listOf(e.target.value);
@@ -720,6 +799,17 @@ function wire() {
     }
     if (d.whEvent) {
       setEvent(scope, d.whEvent, e.target.checked);
+      return changed();
+    }
+    if (d.whPingEvent) {
+      rekeyPing(d.whPingEvent, e.target.value);
+      caret = null;
+      return changed();
+    }
+    if (d.whPingAction !== undefined) {
+      const { event } = splitKey(d.whPingAction);
+      rekeyPing(d.whPingAction, e.target.value ? `${event}:${e.target.value}` : event);
+      caret = null;
       return changed();
     }
   });
@@ -778,6 +868,17 @@ function wire() {
     if ("whScopeReset" in d) {
       const key = overrideKey(scope);
       if (key) delete draft.repoEvents[key];
+      return changed();
+    }
+    if ("whPingAdd" in d) {
+      const { names } = listedEvents(draft.events);
+      const free = names.find((e) => !(e in draft.pings)) ?? names[0];
+      if (free) draft.pings[free] ??= [];
+      return paint();
+    }
+    if (d.whPingRemove) {
+      delete draft.pings[d.whPingRemove];
+      caret = null;
       return changed();
     }
     if (d.whPush) {

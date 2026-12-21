@@ -287,6 +287,18 @@ function fallbackCard(event, p, c) {
   };
 }
 
+const mentions = (ids) => ids.map((id) => `<@${id}>`).join(" ");
+
+export function withPing(message, ids, text = "") {
+  if (!ids?.length) return message;
+  return { ...message, content: text ? `${mentions(ids)} ${text}` : mentions(ids), allowed_mentions: { parse: [], users: ids } };
+}
+
+// The public channel's messages come from Discord's /github endpoint, which can't mention anyone, so the ping follows them.
+export function pingMessage(ids, text) {
+  return withPing({ username: "GitHub", avatar_url: GITHUB_AVATAR, content: "" }, ids, text && clip(md(text), 300));
+}
+
 export function adminCard(event, payload, env = {}) {
   const p = payload ?? {};
   const c = context(p, env);

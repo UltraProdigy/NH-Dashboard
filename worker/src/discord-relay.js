@@ -92,7 +92,7 @@ export class DiscordRelay {
     if (sent?.hookId && String(sent.hookId) !== this.hook(hook)?.id) this.saveHook(hook, { id: sent.hookId });
     const facts = sent?.facts;
     if (!facts || typeof facts.event !== "string") return { to: "admin", reason: "rules unavailable", logged: false };
-    const { to, reason } = this.current(hook).decide(facts);
+    const { to, reason, ping = [] } = this.current(hook).decide(facts);
     const id = String(sent.id || `${facts.event}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
     const entry = {
       id,
@@ -104,12 +104,13 @@ export class DiscordRelay {
       reason,
       discord: to ? "pending" : null,
     };
+    if (ping.length) entry.ping = { ids: ping, discord: "pending" };
     this.sql.exec("INSERT INTO deliveries (id, entry, hook) VALUES (?, ?, ?)", id, JSON.stringify(entry), hook);
     this.sql.exec(
       "DELETE FROM deliveries WHERE hook = ? AND seq <= (SELECT seq FROM deliveries WHERE hook = ? ORDER BY seq DESC LIMIT 1 OFFSET ?)",
       hook, hook, KEEP_DELIVERIES,
     );
-    return { to, reason, logged: true, id };
+    return { to, reason, ping, logged: true, id };
   }
 
   outcome(sent) {
@@ -119,6 +120,10 @@ export class DiscordRelay {
     const entry = JSON.parse(row.entry);
     entry.discord = sent.discord ?? null;
     if (sent.detail) entry.detail = String(sent.detail).slice(0, 200);
+    if (entry.ping) {
+      entry.ping.discord = sent.ping?.discord ?? null;
+      if (sent.ping?.detail) entry.ping.detail = String(sent.ping.detail).slice(0, 200);
+    }
     this.sql.exec("UPDATE deliveries SET entry = ? WHERE seq = ?", JSON.stringify(entry), row.seq);
   }
 

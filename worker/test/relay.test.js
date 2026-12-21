@@ -3,7 +3,7 @@
  */
 
 import { DatabaseSync } from "node:sqlite";
-import { decider, EMPTY_RULES, factsOf, forcedToDefault, normalizeRules, RELAY_NAME } from "../src/relay-rules.js";
+import { decider, EMPTY_RULES, factsOf, forcedToDefault, normalizePings, normalizeRules, RELAY_NAME } from "../src/relay-rules.js";
 import { adminCard, level } from "../src/admin-cards.js";
 import { DiscordRelay, KEEP_DELIVERIES } from "../src/discord-relay.js";
 import { discordTarget, forward, handleRelay, plainTarget } from "../src/relay.js";
@@ -538,6 +538,49 @@ console.log("\nthe admin feed\n");
   sent = [];
   r = await deliver(env, "issues", { action: "opened", repository: { ...REPO, name: "Secret" }, sender: HUMAN }, { fetchImpl });
   check("a public delivery the rules drop is mirrored to admin with Discord's formatting", r.body.to === "admin" && sent.length === 1 && sent[0].url === `${ADMIN_URL}/github` && sent[0].init.body === r.raw);
+}
+
+console.log("\npings\n");
+{
+  const ME = "123456789012345678";
+  const YOU = "876543210987654321";
+  const n = normalizePings({ push: [ME, ME, "not-an-id", "12"], "repository:created": [` ${YOU} `], "Bad Key": [ME], "issues:": [ME], release: [] });
+  check("pings keep real IDs, deduped, under valid event or event:action keys", JSON.stringify(n) === JSON.stringify({ push: [ME], "repository:created": [YOU] }), JSON.stringify(n));
+
+  const d = decider({ pings: { repository: [ME], "repository:created": [YOU, ME] }, repos: ["Secret"] });
+  const f = (action, name = REPO.name) => factsOf("repository", { action, repository: { ...REPO, name }, sender: HUMAN });
+  check("an event key and its action key add up, without repeats", d(f("created")).ping.join() === `${ME},${YOU}`);
+  check("an action key only pings for that action", d(f("edited")).ping.join() === ME);
+  check("a mirrored delivery pings no one", d(f("created", "Secret")).ping === undefined && d(f("created", "Secret")).to === "admin");
+
+  const obj = fakeRelay();
+  let sent = [];
+  const fetchImpl = async (url, init) => { sent.push({ url, init }); return new Response(null, { status: 204 }); };
+  const env = relayEnv(obj, { DISCORD_ADMIN_WEBHOOK_URL: ADMIN_URL });
+  await call(obj, "/rules?hook=admin", "PUT", { rules: { pings: { push: [ME] } }, base: null, by: "a" });
+  await call(obj, "/rules", "PUT", { rules: { pings: { "issues:opened": [YOU] } }, base: null, by: "a" });
+
+  let r = await deliver(env, "push", { ref: "refs/heads/master", forced: true, before: "a", after: "b", repository: REPO, sender: HUMAN }, { fetchImpl, path: "/admin" });
+  let body = JSON.parse(sent[0]?.init.body ?? "{}");
+  check("an admin card carries the ping in the same message", r.body.sent && sent.length === 1 && body.content === `<@${ME}>` && body.allowed_mentions.users.join() === ME && body.allowed_mentions.parse.length === 0);
+  let logged = (await (await call(obj, "/state?hook=admin")).json()).deliveries[0];
+  check("the log records who was pinged and Discord's answer", logged.ping?.ids.join() === ME && logged.ping.discord === 204, JSON.stringify(logged.ping));
+
+  sent = [];
+  r = await deliver(env, "issues", { action: "opened", repository: REPO, sender: HUMAN, issue: { number: 3, title: "Crash @everyone" } }, { fetchImpl });
+  body = JSON.parse(sent[1]?.init.body ?? "{}");
+  check("a public notification is followed by a ping to the plain URL", sent.length === 2 && sent[0].url.endsWith("/github") && sent[1].url === "https://discord.com/api/webhooks/1/abc" && body.content.startsWith(`<@${YOU}> `));
+  check("the ping can't mention anyone else", body.allowed_mentions.parse.length === 0 && body.allowed_mentions.users.join() === YOU);
+
+  sent = [];
+  r = await deliver(env, "issues", { action: "closed", repository: REPO, sender: HUMAN }, { fetchImpl });
+  check("no ping rule, no ping", sent.length === 1);
+
+  sent = [];
+  const pingFails = async (url, init) => { sent.push({ url, init }); return url.endsWith("/github") ? new Response(null, { status: 204 }) : new Response("no", { status: 400 }); };
+  r = await deliver(env, "issues", { action: "opened", repository: REPO, sender: HUMAN, issue: { number: 4, title: "Again" } }, { fetchImpl: pingFails });
+  logged = (await (await call(obj, "/state")).json()).deliveries[0];
+  check("a failed ping doesn't fail the delivery", r.status === 200 && r.body.sent && logged.discord === 204 && logged.ping.discord === 400);
 }
 
 console.log(`\n${pass} passed, ${fail} failed\n`);
