@@ -7,7 +7,7 @@
 
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
-import { runUpdatesScan, setPin, updatesStatus } from "../src/build-updates.js";
+import { runUpdatesScan, scanIfStale, setPin, updatesStatus } from "../src/build-updates.js";
 import { forgetToken } from "../src/github.js";
 import {
   latestTag, parseDeps, parseLegacyHeader, parseSettings, parseWrapper, planUpdates, summarize, targets,
@@ -219,6 +219,20 @@ raw.prepare("UPDATE meta SET value = ? WHERE key = 'build_updates_lock'").run(JS
 check("a stale lock doesn't block", (await runUpdatesScan(env, "admin@example.com")).status, 200);
 const racing = await Promise.all([runUpdatesScan(env, "one@example.com"), runUpdatesScan(env, "two@example.com")]);
 check("two presses at once run one scan", racing.map((r) => r.status).sort(), [200, 409]);
+
+console.log("\nscheduled scan\n");
+const lastScan = async () => (await updatesStatus(env)).body.scan;
+const lastAt = Date.parse((await lastScan()).scannedAt);
+const HOUR = 3_600_000;
+check("a recent scan is left alone", Object.keys(await scanIfStale(env, { now: lastAt + 5 * HOUR })), ["fresh"]);
+check("and nothing is rescanned", Date.parse((await lastScan()).scannedAt), lastAt);
+check("six hours on it scans by itself", await scanIfStale(env, { now: lastAt + 6 * HOUR }), { scanned: 5, errors: 0 });
+check("and says the schedule did it", [(await lastScan()).by, Date.parse((await lastScan()).scannedAt)], ["the schedule", lastAt + 6 * HOUR]);
+raw.prepare("INSERT INTO meta (key, value) VALUES ('build_updates_lock', ?)").run(JSON.stringify({ at: new Date(lastAt + 12 * HOUR).toISOString(), by: "other" }));
+check("it steps aside for a scan already running", (await scanIfStale(env, { now: lastAt + 12 * HOUR })).status, 409);
+raw.prepare("DELETE FROM meta WHERE key IN ('build_updates_lock', 'build_updates')").run();
+check("with nothing scanned yet it scans", (await scanIfStale(env)).scanned, 5);
+check("without the app's key it does nothing", Object.keys(await scanIfStale({ DB: db })), ["skipped"]);
 
 console.log("\npins\n");
 const p1 = await setPin(env, "admin@example.com", { repo: "NotEnoughItems", dep: "StructureLib", pinned: true });

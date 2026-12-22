@@ -475,7 +475,7 @@ topbar counts the rings on the page you're looking at.
 | Blue | `cron` | Recomputed by the Worker every 10 minutes — By label, Label mix and Actions load on PR Analytics, and every card on the contributor and repo drilldowns |
 | Purple | `hourly` | Recomputed by the Worker at most once an hour — the rest of PR Analytics, Issue Analytics, Repo Activity and Contributor Activity |
 | Amber | `build` | From the last Actions build, because nothing serves it live yet — nothing, now that all ten panels are ported |
-| Grey | `manual` | Read from GitHub when an admin presses Refresh, shown as "on refresh" — the Dream Panel's Updates card |
+| Grey | `manual` | Read from GitHub every 6 hours or when an admin presses Refresh, shown as "every 6 h" — the Dream Panel's Updates card |
 | Red | `down` | Should have been blue or green, and the API didn't answer. Same stale data as amber, entirely different meaning |
 
 `direct` and `instant` share the green, and that is deliberate rather than a
@@ -1155,7 +1155,8 @@ Both cron steps are skipped, and say so in the log, until `GH_APP_PRIVATE_KEY`
 is set. Each cron step catches its own errors, so if GitHub is down the
 recompute still runs. The log lines are `{"cron":"redeliver",…}`,
 `{"cron":"verify",…}`, `{"cron":"settings",…}` (the GitHub Logs settings check,
-see **GitHub Logs → Settings with no webhook**) and `{"cron":"recompute",…}`. In Workers Logs, search for
+see **GitHub Logs → Settings with no webhook**), `{"cron":"recompute",…}` and
+`{"cron":"updates",…}` (the Updates card's scan). In Workers Logs, search for
 `"cron":"verify"` with a non-empty `fixed` to see what the webhook missed.
 
 **Deploying it.** Order matters for the secret, not the code:
@@ -1516,8 +1517,15 @@ A scan and a pin also write `build_updates_at` to `meta`, and `/api/version`
 returns it as `updatesAt`. The page already polls that endpoint every minute,
 so a page that's open when another admin scans or pins sees the new stamp on
 its next poll and reloads the card. That's one more row on a query the page was
-making anyway, and no extra request. There is no scheduled scan: it is only as
-fresh as the last Refresh, which is why its ring is the grey `manual` tier. A scan holds a lock (`build_updates_lock`) for up to
+making anyway, and no extra request.
+
+The webhook Worker's cron also scans, through `scanIfStale`, once the last scan is
+six hours old, whoever ran it. The card then says it was scanned by *the schedule*.
+A Refresh restarts the six hours. Every other tick reads one `meta` row and stops.
+A scheduled scan that fails is tried again on the next tick, ten minutes later. Its
+log line is `{"cron":"updates",…}`.
+
+A scan holds a lock (`build_updates_lock`) for up to
 three minutes. It is claimed in one upsert that only overwrites a lock older than
 that, so two presses landing together can't both get it: one scans, the other
 gets a 409 naming who started it. Claiming the lock also writes
@@ -3449,7 +3457,7 @@ The same change made by a person on GitHub is credited to them as before.
 ### Where the data comes from
 
 **A snapshot, every 10 minutes.** `checkPermissions` in
-`worker/src/permissions.js` runs as the cron's last step, after the recompute,
+`worker/src/permissions.js` runs in the cron after the recompute,
 so its read never delays the cards. With NH-Dashbot it reads
 (`worker/src/permissions-read.js`):
 

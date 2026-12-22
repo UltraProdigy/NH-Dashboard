@@ -29,6 +29,7 @@ import { verifySignature } from "./signature.js";
 import { enqueueDevRequest } from "./dev-requests/worker/gtnh-dev-requests.mjs";
 import { forwardReviewRequest } from "./dev-requests/worker/gtnh-review-requests.mjs";
 import { PROPERTY_EVENTS, propertyAttribution } from "./property-history.js";
+import { scanIfStale } from "./build-updates.js";
 
 export { EventLog, Permissions };
 
@@ -197,6 +198,7 @@ export async function runCron(env) {
   await step("settings", () => checkRepoSettings(env));
   await step("recompute", () => recompute(env));
   await step("permissions", () => checkPermissions(env));
+  await step("updates", () => scanIfStale(env));
 }
 
 export default {

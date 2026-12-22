@@ -7,6 +7,8 @@ const PINS_KEY = "build_updates_pins";
 const LOCK_KEY = "build_updates_lock";
 const STAMP_KEY = "build_updates_at";
 const LOCK_MS = 3 * 60_000;
+const AUTO_MS = 6 * 3_600_000;
+const AUTO_BY = "the schedule";
 const PAGE = 25;
 const MIN_PAGE = 3;
 const MAX_PAGES = 80;
@@ -216,6 +218,17 @@ export async function runUpdatesScan(env, by, { now = Date.now() } = {}) {
   } finally {
     await dropKey(env.DB, LOCK_KEY);
   }
+}
+
+export async function scanIfStale(env, { now = Date.now() } = {}) {
+  if (!appReady(env)) return { skipped: "GH_APP_ID or GH_APP_PRIVATE_KEY not set" };
+  const row = await env.DB
+    .prepare("SELECT json_extract(value, '$.scannedAt') AS at FROM meta WHERE key = ?")
+    .bind(SCAN_KEY)
+    .first();
+  if (row?.at && now - Date.parse(row.at) < AUTO_MS) return { fresh: row.at };
+  const { status, body } = await runUpdatesScan(env, AUTO_BY, { now });
+  return status === 200 ? { scanned: body.scan.repos.length, errors: body.scan.errors.length } : { status, error: body.error };
 }
 
 export async function setPin(env, by, sent, { now = Date.now() } = {}) {

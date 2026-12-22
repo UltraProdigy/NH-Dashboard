@@ -856,7 +856,7 @@ const TIERS = [
   ["cron", "live", "Recomputed by the Worker every 10 minutes"],
   ["hourly", "hourly", "Recomputed by the Worker at most once an hour"],
   ["build", "built", "From the last Actions build — no live source yet"],
-  ["manual", "on refresh", "Read from GitHub when an admin presses Refresh"],
+  ["manual", "every 6 h", "Read from GitHub every 6 hours, or when an admin presses Refresh"],
   ["down", "down", "Should be live; the API did not answer, so these are build-old"],
 ];
 
