@@ -1582,22 +1582,27 @@ read. Nothing comes from D1 but the cached scan.
 A repo with none of these files is skipped and counted as *without*. Archived
 repos and repos matched by `NH_INGEST_EXCLUDE` are skipped too.
 
-**The target is the highest version in the org, not ExampleMod's.** ExampleMod
-lags (2.0.33 while GT5-Unofficial was on 2.0.34). Versions are compared with
+**The buildscript target is GTNHGradle's newest release, and the Gradle target is
+the highest version in the org.** GTNHGradle is where the buildscript comes from,
+so a release counts as soon as it's tagged, before any repo has moved to it.
+Gradle stays with what the org already uses, since the newest Gradle isn't
+necessarily one the buildscript supports. ExampleMod is no guide for either: it
+lags. Versions are compared with
 `compareVersions` from `release-tags.js`, number by number. Anything ending in
 `pre`, `rc`, `alpha`, `beta`, `snapshot`, `milestone` or `dev` (with or
 without a trailing number) can't be the target, so one repo trying a
 pre-release doesn't put the whole org behind.
 
-- Buildscript target: the highest settings-plugin version. Only if no repo has
-  the plugin is it the highest legacy header.
+- Buildscript target: GTNHGradle's latest tag, picked the way a dependency's is
+  (below). If the scan has no tag for it, the highest settings-plugin version in
+  the org, and only if no repo has the plugin, the highest legacy header.
 - Gradle target: the highest wrapper version.
 
 **Per repo:**
 
 ```
 buildscript = none    no plugin and no header
-            = legacy  header only, while some repo has the plugin  → out of sync
+            = legacy  header only, while the target is a plugin version → out of sync
             = behind  plugin version < target                       → out of sync
             = ok      otherwise (including ahead, or a pre-release)
 gradle      = none | behind (< target, out of sync) | ok
@@ -2366,6 +2371,7 @@ Add an entry when a definition changes, not when data moves. Newest first.
 
 | Date | Metric | Change |
 |---|---|---|
+| 2026-12-22 | Build updates | The buildscript target is GTNHGradle's latest stable tag instead of the highest version any repo is on, so a new release counts before a repo adopts it. More repos show as behind right after a release. Gradle and dependencies don't move. See **Build updates**. |
 | 2026-12-13 | Predicted release tag | On the default branch, a last tag whose commit isn't on the default branch is skipped, so hand-made 2.9.x releases no longer set master's next tag. See **Off the default branch** under **Predicted release tag**. |
 | 2026-12-13 | Needs a release | Releases whose tag is on a commit the default branch doesn't have are skipped when picking the latest release, so a 2.9.x patch released by hand no longer resets master's count or hides the repo. See **Off the default branch**. |
 | 2026-12-04 | Dashboard tiers | New, for the main dashboard's sign-in. Admin team, then hiatus (member), then Developers and the teams under it (developer), else member; matched on the GitHub user id. No existing figure moves. See **Dashboard tiers**. |

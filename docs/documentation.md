@@ -1486,10 +1486,14 @@ count can predict.
 ### Updates
 
 Which repos need their buildscript, Gradle wrapper or dependencies bumped. It
-reads the files from every repo and compares the repos with each other, so
-"latest" means the newest version anyone in the org is on, not what ExampleMod
-has (ExampleMod lags). The exact rules are under **Build updates** in
-`Calculations.md`.
+reads the files from every repo. The newest buildscript is GTNHGradle's latest
+release, the newest Gradle is the highest version anyone in the org is on, and
+the newest of a dependency is that repo's latest tag. The exact rules are under
+**Build updates** in `Calculations.md`.
+
+A GTNHGradle tag counts as soon as it exists. If its publish to the GTNH Maven
+failed, update PRs would point at a version that can't be downloaded, so check
+it's there before opening a lot of them.
 
 **Refresh** in the card's header runs a scan through `POST /api/updates/scan`.
 The scan is one paginated GraphQL query over the org's repositories, 25 to a

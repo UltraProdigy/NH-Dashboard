@@ -4,6 +4,7 @@ const UNSTABLE = /(?:^|[-_.])(?:pre|rc|alpha|beta|snapshot|milestone|dev)(?:[-_.
 const SETTINGS_PLUGIN = /com\.gtnewhorizons\.gtnhsettingsconvention["']\s*\)?\s*version\s*\(?\s*["']([^"']+)["']/;
 const LEGACY_HEADER = /^\s*\/\/\s*version:\s*(\d+)/;
 const WRAPPER = /^\s*distributionUrl\s*=\s*\S*?gradle-(.+?)-(?:bin|all)\.zip\s*$/m;
+export const BUILDSCRIPT_REPO = "GTNHGradle";
 const DEP = /["']com\.github\.GTNewHorizons:([^:"'\s]+):([^:"'\s]+)(?::[^"'\s]*)?["']/g;
 
 export const isUnstable = (v) => UNSTABLE.test(String(v ?? ""));
@@ -57,8 +58,8 @@ function highest(values) {
   return best;
 }
 
-export function targets(repos) {
-  const plugin = highest(repos.filter((r) => r.buildscript?.kind === "plugin").map((r) => r.buildscript.version));
+export function targets(repos, tags = {}) {
+  const plugin = tags[BUILDSCRIPT_REPO.toLowerCase()] ?? highest(repos.filter((r) => r.buildscript?.kind === "plugin").map((r) => r.buildscript.version));
   const legacy = plugin ? null : highest(repos.filter((r) => r.buildscript?.kind === "legacy").map((r) => r.buildscript.version));
   return {
     buildscript: plugin ? { kind: "plugin", version: plugin } : legacy ? { kind: "legacy", version: legacy } : null,
@@ -94,7 +95,7 @@ function depRows(repo, tags, pinned) {
 
 export function summarize(scan, { pins = [], countDeps = false } = {}) {
   const repos = scan?.repos ?? [];
-  const target = targets(repos);
+  const target = targets(repos, scan?.tags);
   const pinned = new Set(pins.map((p) => pinKey(p.repo, p.dep)));
   const rows = repos.map((r) => {
     const bs = buildscriptStatus(r.buildscript, target.buildscript);

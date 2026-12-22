@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { runUpdatesScan, setPin, updatesStatus } from "../src/build-updates.js";
 import { forgetToken } from "../src/github.js";
 import {
-  latestTag, parseDeps, parseLegacyHeader, parseSettings, parseWrapper, summarize, targets,
+  latestTag, parseDeps, parseLegacyHeader, parseSettings, parseWrapper, planUpdates, summarize, targets,
 } from "../../web/js/updates-calc.js";
 
 let passed = 0;
@@ -83,6 +83,14 @@ const scan = {
 check("targets are the highest stable versions across the org", targets(scan.repos), {
   buildscript: { kind: "plugin", version: "2.0.34" }, gradle: "9.7.1",
 });
+check("GTNHGradle's own release is the buildscript target, even before any repo is on it", targets(scan.repos, { gtnhgradle: "2.0.37" }), {
+  buildscript: { kind: "plugin", version: "2.0.37" }, gradle: "9.7.1",
+});
+const released = summarize({ ...scan, tags: { ...scan.tags, gtnhgradle: "2.0.37" } });
+check("so a repo on the highest version in use is still behind it", released.rows.find((r) => r.name === "A").bsStatus, "behind");
+check("and update PRs go to the released version", planUpdates({ ...scan, tags: { ...scan.tags, gtnhgradle: "2.0.37" } }, { repos: ["A"], kinds: { buildscript: true } }).items, [
+  { repo: "A", buildscript: { from: "2.0.34", to: "2.0.37" } },
+]);
 const s = summarize(scan);
 const by = Object.fromEntries(s.rows.map((r) => [r.name, r]));
 check("on the newest everything is in sync", [by.A.bsStatus, by.A.gradleStatus, by.A.outOfSync], ["ok", "ok", false]);
@@ -138,6 +146,7 @@ const ORG = [
   node("Archived", { settings: GROOVY_SETTINGS }, { isArchived: true }),
   node("Secret-Thing", { settings: GROOVY_SETTINGS }),
   node("Website", {}),
+  node("GTNHGradle", { wrapper: WRAPPER("9.7.1"), tags: ["2.0.37", "2.0.36", "2.0.35"] }),
 ];
 
 let pageSizes = [];
@@ -181,15 +190,16 @@ const first = await runUpdatesScan(env, "admin@example.com");
 check("the scan answers", first.status, 200);
 check("a timed-out page is retried smaller", pageSizes.slice(0, 2), [25, 13]);
 const names = first.body.scan.repos.map((r) => r.name);
-check("archived, excluded and non-gradle repos are left out", names, ["GTNHLib", "NotEnoughItems", "OldMod", "StructureLib"]);
+check("archived, excluded and non-gradle repos are left out", names, ["GTNHGradle", "GTNHLib", "NotEnoughItems", "OldMod", "StructureLib"]);
 check("and counted", first.body.scan.skipped, { archived: 1, excluded: 1, noGradle: 1 });
 check("only repos without the settings plugin get their build.gradle read", legacyQueries, 1);
 const old = first.body.scan.repos.find((r) => r.name === "OldMod");
 check("a legacy repo carries its header", old.buildscript, { kind: "legacy", version: "1707058017" });
 check("the latest tags are kept per repo", first.body.scan.tags, {
-  gtnhlib: "0.11.52", notenoughitems: "2.8.161-GTNH", oldmod: "1.0.0", structurelib: "1.4.46",
+  gtnhlib: "0.11.52", notenoughitems: "2.8.161-GTNH", oldmod: "1.0.0", structurelib: "1.4.46", gtnhgradle: "2.0.37",
 });
 const sum = summarize(first.body.scan);
+check("the scan's buildscript target is GTNHGradle's newest tag", sum.target.buildscript, { kind: "plugin", version: "2.0.37" });
 const nei = sum.rows.find((r) => r.name === "NotEnoughItems");
 check("NEI's buildscript is behind, its gradle isn't", [nei.bsStatus, nei.gradleStatus], ["behind", "ok"]);
 check("NEI's deps: StructureLib behind, its own entry fine, a variable unknown", nei.depRows.map((d) => `${d.name}:${d.status}`), [

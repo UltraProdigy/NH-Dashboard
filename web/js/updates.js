@@ -267,7 +267,7 @@ function columns(expanded, shown = []) {
 function targetsLine(s) {
   const bs = s.target.buildscript;
   const bsText = bs ? (bs.kind === "plugin" ? `buildscript <code>${esc(bs.version)}</code>` : `buildscript <code>${esc(bs.version)}</code> (legacy)`) : "no buildscript found";
-  return `Newest in the org: ${bsText} · Gradle ${s.target.gradle ? `<code>${esc(s.target.gradle)}</code>` : "—"}`;
+  return `Newest: ${bsText} · highest Gradle in the org ${s.target.gradle ? `<code>${esc(s.target.gradle)}</code>` : "—"}`;
 }
 
 function scanLine() {
