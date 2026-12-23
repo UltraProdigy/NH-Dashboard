@@ -63,8 +63,12 @@ function canon(rules) {
   for (const repo of Object.keys(rules?.repoEvents ?? {}).sort((a, b) => a.localeCompare(b))) {
     repoEvents[repo] = { events: canonEvents(rules.repoEvents[repo]?.events) };
   }
+  const dropped = new Set();
+  const dropRepos = (rules?.dropRepos ?? []).map((s) => s.trim())
+    .filter((s) => taken.has(lower(s)) && !dropped.has(lower(s)) && dropped.add(lower(s))).sort((a, b) => a.localeCompare(b));
   return {
     repos,
+    dropRepos,
     skipBots: rules?.skipBots === true,
     senders,
     pushBranches: rules?.pushBranches === "default" ? "default" : "all",
@@ -106,6 +110,9 @@ const home = () => (feed === "admin" ? "admin" : "public");
 const failedSend = (d) => Boolean(destOf(d)) && d.discord !== "pending" && d.discord !== null && !(Number(d.discord) >= 200 && Number(d.discord) < 300);
 const evLabel = (event) => (feed === "admin" && event === "push" ? "Force pushes to the default branch" : eventLabel(event));
 const excludedSet = () => new Set((draft?.repos ?? []).map(lower));
+const droppedSet = () => new Set((draft?.dropRepos ?? []).map(lower));
+// Unticked repos can only reach admin through the mirror, so with it off for them every one is dropped.
+const repoMirrorOn = () => draft.mirror.on && !draft.mirror.skip.includes("repos");
 const overrideKey = (repo) => Object.keys(draft?.repoEvents ?? {}).find((r) => lower(r) === lower(repo)) ?? null;
 const overrideOf = (repo) => {
   const key = overrideKey(repo);
@@ -276,8 +283,16 @@ function repoListHtml() {
     const why = repoListLoading() && !repoList() ? "Reading the org's repos…" : repoListError() && !repoList() ? repoListError() : "No repos match.";
     return `<div class="empty">${esc(why)}</div>`;
   }
+  const dropped = droppedSet();
+  const mirrorOn = repoMirrorOn();
   return rows.map((r) => {
     const off = excluded.has(lower(r.name));
+    const drop = !mirrorOn || dropped.has(lower(r.name));
+    const destBtn = (value, text, pressed) =>
+      `<button type="button" data-wh-repo-dest="${value}:${esc(r.name)}" aria-pressed="${pressed}"${mirrorOn ? "" : " disabled"}>${text}</button>`;
+    const dest = off && feed === "public"
+      ? `<div class="seg mini wh-dest"${mirrorOn ? "" : ` title="The admin mirror is off for unticked repos"`}>${destBtn("admin", "To admin", !drop)}${destBtn("drop", "Drop", drop)}</div>`
+      : "";
     const custom = overrideOf(r.name);
     const customOff = custom ? Object.keys(custom.events).length : 0;
     const n = seen.get(lower(r.name));
@@ -287,6 +302,7 @@ function repoListHtml() {
       ${r.private ? `<span class="pill draft">private</span>` : ""}
       ${r.listed ? "" : `<span class="pill unknown" title="Not in the org's current repo list: archived, renamed or deleted">gone</span>`}
       ${n ? `<span class="sub wh-seen">${n} seen</span>` : ""}
+      ${dest}
       <button type="button" class="ghost wh-mini${custom ? " is-custom" : ""}" data-wh-scope="${esc(r.name)}" title="Choose which events this repo sends">${label}</button>
     </div>`;
   }).join("");
@@ -297,9 +313,10 @@ function reposCard() {
   const excluded = excludedSet();
   const sending = rows.filter((r) => !excluded.has(lower(r.name))).length;
   const custom = rows.filter((r) => overrideOf(r.name)).length;
+  const dropped = feed !== "public" ? 0 : repoMirrorOn() ? draft.dropRepos.length : rows.length - sending;
   const seg = (value, label) => `<button type="button" data-wh-repo-filter="${value}" aria-pressed="${repoFilter === value}">${label}</button>`;
   return `<section class="card wh-card" style="--span:6">
-    <header><h2>Repos</h2><span class="sub" data-wh-repo-count>${sending.toLocaleString()} of ${rows.length.toLocaleString()} sending${custom ? ` · ${custom} with their own events` : ""}</span></header>
+    <header><h2>Repos</h2><span class="sub" data-wh-repo-count>${sending.toLocaleString()} of ${rows.length.toLocaleString()} sending${dropped ? ` · ${dropped} dropped` : ""}${custom ? ` · ${custom} with their own events` : ""}</span></header>
     <div class="wh-repo-tools">
       <input type="search" data-wh-repo-search data-wh-caret="repo-search" placeholder="Filter repos…" value="${esc(repoQuery)}" autocomplete="off">
       <div class="seg mini">${seg("all", "All")}${seg("sending", "Sending")}${seg("off", "Unticked")}${seg("custom", "Own events")}</div>
@@ -309,7 +326,7 @@ function reposCard() {
       </span>
     </div>
     <div class="body flush wh-repolist" data-wh-repolist>${repoListHtml()}</div>
-    <p class="hint wh-foot">New repos are ticked until you untick them. "Events" gives a repo its own event list instead of the default one.</p>
+    <p class="hint wh-foot">New repos are ticked until you untick them.${feed === "public" ? " An unticked repo goes to the admin channel unless you set it to Drop." : ""} "Events" gives a repo its own event list instead of the default one.</p>
   </section>`;
 }
 
@@ -737,6 +754,13 @@ function setRepo(name, send) {
   const repos = draft.repos.filter((r) => lower(r) !== lower(name));
   if (!send) repos.push(name);
   draft.repos = repos;
+  if (send) setRepoDrop(name, false);
+}
+
+function setRepoDrop(name, drop) {
+  const list = draft.dropRepos.filter((r) => lower(r) !== lower(name));
+  if (drop) list.push(name);
+  draft.dropRepos = list;
 }
 
 function wire() {
@@ -898,6 +922,11 @@ function wire() {
         opened.add(`${target ?? ""}|${event}`);
       } else setEvent(target, event, false);
       if (target) scope = target;
+      return changed();
+    }
+    if (d.whRepoDest) {
+      const [dest, ...name] = d.whRepoDest.split(":");
+      setRepoDrop(name.join(":"), dest === "drop");
       return changed();
     }
     if (d.whDropRepo) {

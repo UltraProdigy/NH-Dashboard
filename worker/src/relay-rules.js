@@ -20,6 +20,7 @@ export const mirrorKind = (reason) => REASON_KIND[reason] ?? null;
 
 export const EMPTY_RULES = Object.freeze({
   repos: [],
+  dropRepos: [],
   skipBots: false,
   senders: [],
   pushBranches: "all",
@@ -98,8 +99,12 @@ export function normalizeRules(raw) {
   for (const repo of kept.sort((a, b) => a.localeCompare(b))) {
     repoEvents[repo] = { events: normalizeEvents(overrides[repo]?.events) };
   }
+  const repos = unique(strings(r.repos).filter((name) => REPO.test(name)));
+  // Unticked repos that go nowhere instead of to the admin mirror; a ticked repo can't be on it.
+  const unticked = new Set(repos.map((name) => name.toLowerCase()));
   return {
-    repos: unique(strings(r.repos).filter((name) => REPO.test(name))),
+    repos,
+    dropRepos: unique(strings(r.dropRepos).filter((name) => unticked.has(name.toLowerCase()))),
     skipBots: r.skipBots === true,
     senders: unique(strings(r.senders)),
     pushBranches: r.pushBranches === "default" ? "default" : "all",
@@ -143,10 +148,12 @@ export function decider(raw, hook = "public") {
   const rules = normalizeRules(raw);
   const passes = rulesCheck(rules);
   const admin = hookOf(hook) === "admin";
+  const dropped = new Set(rules.dropRepos.map((r) => r.toLowerCase()));
   return (facts) => {
     const { send, reason } = passes(facts);
     if (send) return { to: admin ? "admin" : "public", reason: null, ping: pingsFor(rules.pings, facts) };
     if (admin || !rules.mirror.on || rules.mirror.skip.includes(mirrorKind(reason))) return { to: null, reason };
+    if (reason === "repo excluded" && dropped.has(facts.repo?.toLowerCase())) return { to: null, reason: "repo dropped" };
     return { to: "admin", reason };
   };
 }

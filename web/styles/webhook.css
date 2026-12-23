@@ -96,6 +96,10 @@ tr:hover .wh-quick, .wh-quick:focus { opacity: 1; }
 .wh-repo.is-scope { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .wh-seen { font-size: 11px; white-space: nowrap; }
 .wh-repo .wh-mini { margin-left: auto; }
+.wh-repo .wh-dest { margin-left: auto; flex-shrink: 0; }
+.wh-repo .wh-dest + .wh-mini { margin-left: 0; }
+.wh-dest button { padding: 2px 7px; font-size: 10.5px; }
+.wh-dest button:disabled { cursor: default; }
 .wh-foot { margin: 0; padding: 8px 14px 12px; border-top: 1px solid var(--border); font-size: 11.5px; }
 
 .wh-scoped { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }

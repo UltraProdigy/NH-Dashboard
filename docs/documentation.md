@@ -3792,6 +3792,13 @@ bots, other branches. An unticked kind still goes nowhere. It's stored in the
 rules as `mirror: { on, skip }` and saved with them; rules saved before it
 existed mirror everything.
 
+Each unticked repo in the Repos card also gets **To admin** or **Drop**. Drop
+keeps that one repo out of both channels (reason `repo dropped`, no pings),
+while the rest stay mirrored. It's stored as `dropRepos`, only ever holds
+unticked repos, and defaults to empty, so everything goes to admin until a repo
+is set to drop. With the mirror off for unticked repos the choice is greyed
+out, since they're all dropped anyway.
+
 So a public delivery ends up in one of three places, recorded on the log entry
 as `to`: `public`, `admin` or `null`. The log shows mirrored ones as
 `admin · <reason>`, with a **To admin** filter.

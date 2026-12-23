@@ -383,6 +383,16 @@ console.log("\nthe admin mirror\n");
   const admin = decider({ repos: ["Secret-Repo"] }, "admin");
   check("on the admin feed a pass goes to admin", admin(f("label", { action: "created", repository: REPO, sender: HUMAN })).to === "admin");
   check("and a drop goes nowhere, mirror or not", admin(f("label", { action: "created", repository: at("Secret-Repo"), sender: HUMAN })).to === null);
+
+  const both = { ...rules, repos: ["Secret-Repo", "Quiet-Repo"], dropRepos: ["quiet-repo", "Not-Unticked", "Quiet-Repo"], pings: { issues: ["123456789012345678"] } };
+  check("only unticked repos can be set to drop, once each", JSON.stringify(normalizeRules(both).dropRepos) === JSON.stringify(["quiet-repo"]));
+  check("rules saved before the choice existed send every unticked repo to admin", JSON.stringify(normalizeRules({ repos: ["A"] }).dropRepos) === "[]");
+  const choose = decider(both);
+  const quiet = choose(f("issues", { action: "opened", repository: at("Quiet-Repo"), sender: HUMAN }));
+  check("a repo set to drop goes nowhere and pings no one", quiet.to === null && quiet.reason === "repo dropped" && quiet.ping === undefined);
+  check("an unticked repo left on admin still goes there", choose(f("issues", { action: "opened", repository: at("Secret-Repo"), sender: HUMAN })).to === "admin");
+  check("a ticked repo still goes public", choose(f("issues", { action: "opened", repository: REPO, sender: HUMAN })).to === "public");
+  check("ticked repos still ping", choose(f("issues", { action: "opened", repository: REPO, sender: HUMAN })).ping.length === 1);
 }
 
 console.log("\nforce pushes\n");

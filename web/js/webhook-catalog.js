@@ -80,6 +80,7 @@ export const REASONS = {
   "event off for repo": "event off for this repo",
   "action off for repo": "action off for this repo",
   "repo excluded": "repo unticked",
+  "repo dropped": "repo set to drop",
   "sender excluded": "sender excluded",
   bot: "bot",
   "not the default branch": "not default branch",
