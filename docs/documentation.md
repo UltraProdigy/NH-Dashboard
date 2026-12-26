@@ -1140,6 +1140,8 @@ ten seconds as failed.
 - GitHub's own `review:approved` and `review:changes_requested` searches are run.
   A PR the cards should list and don't is added, with its reviews.
 - The Worker checks published releases, stable tag commits and default heads.
+  If a release's tag is gone, it looks for the next older stable release on
+  the default branch. With no comparable release, the repo stays off the card.
   It reuses completed comparisons when the head and stable candidates match.
   The next ten-minute tick retries incomplete comparisons. This can recover
   missing commits for the release card without importing them into other panels.

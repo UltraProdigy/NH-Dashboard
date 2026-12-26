@@ -59,6 +59,9 @@ export async function stableRange(api, repo, eligible = () => true) {
   for (;;) {
     for (const release of published(page.nodes)) {
       if (isPre(release) || !eligible(release)) continue;
+      // A published release can outlive its tag. Only an explicit null
+      // confirms this. An omitted field still needs a retry.
+      if (release.tagCommit === null) continue;
       const tagSha = release.tagCommit?.oid;
       const range = await compare(api, repo.name, tagSha, head);
       if (range?.offBranch) continue;

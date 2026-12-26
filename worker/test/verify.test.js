@@ -423,6 +423,25 @@ console.log("\nstable tag comparisons on the live and static cards");
     ? { data: { repository: { releases: { nodes: first.nodes.slice(2) } } } }
     : next(url, body);
   check("a full page of prereleases cannot hide the stable tag", [(await readLive())?.tagName, (await needsRelease())[0]?.tagName], ["1.2.4", "1.2.4"]);
+  const missing = { ...release("1.2.10", stable, 1), tagCommit: null };
+  repo.releases.nodes.unshift(missing);
+  const fallback = await verifyDreamPanel(env, { reason: "button" });
+  check("a deleted tag falls through to an older stable release on the next page",
+    [fallback.checked.ranges.pending, readPanel()[0]?.tagName, (await needsRelease())[0]?.tagName],
+    [0, "1.2.4", "1.2.4"]);
+
+  repo.releases = { nodes: [{ ...missing, tagName: "v0.0.4" }] };
+  const empty = await verifyDreamPanel(env, { reason: "button" });
+  check("no remaining stable tag clears the card without scheduling another comparison",
+    [empty.checked.ranges.pending, readPanel(), await needsRelease()], [0, [], []]);
+
+  const resolved = release("1.2.10", "4".repeat(40), 1);
+  repo.releases = { nodes: [resolved, first.nodes.at(-1)] };
+  const unavailable = await verifyDreamPanel(env, { reason: "button" });
+  check("a failed comparison for a resolved tag stays pending instead of using an older release",
+    [unavailable.checked.ranges.pending, readPanel()[0]?.tagName], [1, "1.2.10"]);
+  resolved.tagCommit = { oid: stable };
+  check("the next verification retries the resolved tag", (await readLive())?.commitsAhead, 2);
   repo.releases = first;
   routes["POST /graphql"] = next;
   sweeps.length = 0;
