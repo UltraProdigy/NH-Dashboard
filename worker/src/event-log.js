@@ -1,3 +1,4 @@
+import { sendChanges } from "./admin-signals.js";
 /**
  * Kept in a Durable Object rather than D1 on purpose: it must never stamp a
  * table, or every delivery would set the heavy recompute running again.
@@ -446,7 +447,9 @@ export async function checkRepoSettings(env, { token, query, now = new Date() } 
     body: JSON.stringify({ at: now.toISOString(), org, repos }),
   });
   if (!res.ok) throw new Error(`event log ${res.status}`);
-  return res.json();
+  const { entries = [], ...result } = await res.json();
+  await sendChanges(env, entries);
+  return result;
 }
 
 export class EventLog {
@@ -539,7 +542,7 @@ export class EventLog {
       if (!(name in repos)) this.sql.exec("DELETE FROM repo_settings WHERE name = ?", name);
     }
     for (const entry of entries) this.record(entry);
-    return { repos: Object.keys(repos).length, changed: entries.length, baseline };
+    return { repos: Object.keys(repos).length, changed: entries.length, baseline, entries };
   }
 
   seen(logins) {

@@ -1,3 +1,4 @@
+import { sendChanges } from "./admin-signals.js";
 /**
  * The permissions snapshot, in its own Durable Object for the reason the event
  * log has one: nothing here may stamp a D1 table or spend the rows-read budget.
@@ -479,6 +480,7 @@ export async function checkPermissions(env, { token, query, request, now = new D
     });
     if (!log.ok) throw new Error(`event log ${log.status}`);
   }
+  await sendChanges(env, stored.entries ?? []);
   const { invitesDue, entries, ...rest } = stored;
   return { ...rest, logged: entries?.length ?? 0, invitesChecked: Object.keys(results).length, invitesFailed: failed };
 }
@@ -686,6 +688,10 @@ export class Permissions {
     const touched = rows.size ? applyChange(snap, change, result) : new Set();
     this.persist(snap, touched, at);
     this.record(line);
+    if (noWebhook(change) && this.env?.DISCORD_RELAY) {
+      const action = change.kind === "team_member" ? "team_role" : change.to === "owner" ? "owner_added" : "owner_removed";
+      await sendChanges(this.env, [{ ...line, action }]).catch(() => console.error("Access notification failed"));
+    }
     if (noWebhook(change) && this.env?.EVENT_LOG) {
       const res = await this.env.EVENT_LOG.get(this.env.EVENT_LOG.idFromName(LOG_NAME)).fetch("https://event-log/record", {
         method: "POST",

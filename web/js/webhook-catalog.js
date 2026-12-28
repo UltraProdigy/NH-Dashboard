@@ -55,6 +55,32 @@ export const WEBHOOK_EVENTS = [
   ["bypass_request_secret_scanning", "Push protection bypass requests (old name)", ["created", "cancelled", "completed", "response_submitted", "response_dismissed"]],
 ];
 
+export const DETECTED = [
+  ["direct_push", "Direct pushes to default or protected branches", []],
+  ["protected_force_push", "Force pushes to other protected branches", []],
+  ["private_merge", "Private repository merges", []],
+  ["self_merge", "Self-merges", []],
+  ["bypass_merge", "Merges with a confirmed bypass", []],
+  ["self_bypass", "Self-merges with a confirmed bypass", []],
+  ["admin_review", "Admin team review requests", []],
+  ["team_request", "Dev-Requests review team requests", []],
+  ["push_build_failed", "Protected branch push failures", []],
+  ["push_build_recovered", "Protected branch build recoveries", []],
+  ["protection_lost", "Branch protection lost", []],
+  ["org_policy", "Organization and Actions policies", []],
+  ["repo_settings", "Repository settings checks", []],
+  ["access_settings", "Access and role changes", ["base_permission", "owner_added", "owner_removed", "team_role", "org_role_added", "org_role_removed", "team_notifications"]],
+  ["actions_secret", "Actions secrets", ["added", "changed", "removed"]],
+  ["actions_variable", "Actions variables", ["added", "changed", "removed"]],
+  ["app_change", "GitHub App installations and permissions", ["added", "changed", "removed"]],
+  ["hook_change", "Organization and repository webhooks", ["added", "changed", "removed"]],
+  ["invitation", "Organization invitations", ["expired", "cancelled", "failed", "ended"]],
+  ["monitor_failure", "Monitoring failures", []],
+  ["delivery_failure", "Discord delivery failures", []],
+];
+
+const catalog = [...WEBHOOK_EVENTS, ...DETECTED];
+
 export const ADMIN_EVENTS = [
   "push", "branch_protection_rule", "branch_protection_configuration", "repository_ruleset", "repository",
   "custom_property_values", "label", "org_block", "member", "organization", "team", "membership",
@@ -70,9 +96,9 @@ export const MIRROR_REASONS = [
   ["branches", "Other branches", "pushes to anything but the default branch"],
 ];
 
-export const EVENT_ORDER = new Map(WEBHOOK_EVENTS.map(([event], i) => [event, i]));
+export const EVENT_ORDER = new Map(catalog.map(([event], i) => [event, i]));
 
-const LABELS = new Map(WEBHOOK_EVENTS.map(([event, label]) => [event, label]));
+const LABELS = new Map(catalog.map(([event, label]) => [event, label]));
 
 export const REASONS = {
   "event off": "event off",
@@ -87,7 +113,7 @@ export const REASONS = {
   "rules unavailable": "rules unreadable, sent to admin",
 };
 
-export const actionsOf = (event) => WEBHOOK_EVENTS.find(([e]) => e === event)?.[2] ?? [];
+export const actionsOf = (event) => catalog.find(([e]) => e === event)?.[2] ?? [];
 
 export const eventLabel = (event) => LABELS.get(event) ?? event.replace(/_/g, " ");
 export const actionLabel = (action) => String(action).replace(/_/g, " ");

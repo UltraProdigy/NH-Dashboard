@@ -30,8 +30,9 @@ import { enqueueDevRequest } from "./dev-requests/worker/gtnh-dev-requests.mjs";
 import { forwardReviewRequest } from "./dev-requests/worker/gtnh-review-requests.mjs";
 import { PROPERTY_EVENTS, propertyAttribution } from "./property-history.js";
 import { scanIfStale } from "./build-updates.js";
+import { AdminMonitor, capture, monitor } from "./admin-monitor.js";
 
-export { EventLog, Permissions };
+export { EventLog, Permissions, AdminMonitor };
 
 // Cloudflare documents these D1 errors as transient and safe to retry. Every
 // handler is an upsert, so running one twice writes the same rows.
@@ -178,6 +179,12 @@ async function handleWebhook(request, env, ctx) {
     return json({ ok: false, event, error: "review requests failed" }, 503);
   }
 
+  try {
+    await withRetry(() => capture(env, event, payload, delivery));
+  } catch {
+    return json({ ok: false, error: "admin monitor unavailable" }, 503);
+  }
+
   return json({ ok: true, event, action, repo, result });
 }
 
@@ -191,6 +198,9 @@ export async function runCron(env) {
       log(JSON.stringify({ cron: name, result }));
     } catch (err) {
       console.error(JSON.stringify({ cron: name, error: String(err) }));
+      if (["permissions", "settings", "redeliver"].includes(name)) {
+        await monitor(env, "error", { scope: name }).catch(() => console.error("Monitor unavailable"));
+      }
     }
   };
   await step("redeliver", () => redeliverFailed(env));
@@ -216,6 +226,7 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runCron(env));
+    if (event.cron === "* * * * *") ctx.waitUntil(monitor(env, "tick"));
+    else ctx.waitUntil(runCron(env));
   },
 };

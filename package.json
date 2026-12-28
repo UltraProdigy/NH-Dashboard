@@ -31,6 +31,7 @@
     "test:permissions": "node --experimental-sqlite worker/test/permissions.test.js",
     "test:permission-jobs": "node --experimental-sqlite worker/test/permission-jobs.test.js",
     "test:properties": "node --experimental-sqlite worker/test/properties.test.js",
+    "test:admin-monitor": "node --experimental-sqlite --test worker/test/admin-monitor.test.js",
     "test:relay": "node --experimental-sqlite worker/test/relay.test.js",
     "test:dev-requests": "node --experimental-sqlite worker/test/dev-requests.test.js",
     "test:review-requests": "node --experimental-sqlite worker/test/review-requests.test.js",

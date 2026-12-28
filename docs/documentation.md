@@ -3864,11 +3864,60 @@ GitHub may only offer `personal_access_token_request` to GitHub Apps; if the org
 webhook doesn't list it, it isn't coming. Don't subscribe both webhooks to the
 same event, or it posts twice.
 
+### Dashboard alerts
+
+Under **Admin channel → Events → Dashboard alerts**, configure per-event
+filters, repo overrides and pings as for the native events. These alerts use
+the signed NH-Dashbot feed and read-only GitHub checks. They never use the
+public channel. One PR can match several enabled rules. The relay combines
+their mentions in a single message. Disable all matching rules to silence it.
+
+- The App needs `pull_request`, `push`, `workflow_run` and `issues` deliveries
+  for all monitored repos, including private ones. Keep the existing admin
+  org hook's `push` subscription for default branch force pushes. App
+  subscriptions to `branch_protection_rule`, `branch_protection_configuration`
+  and `repository_ruleset` accelerate protection checks for affected repos.
+- The monitor checks direct pushes to default and protected branches. It gives
+  merge events 20 seconds to arrive, then checks the head commit against
+  merged PRs for the same branch. The alert covers the push as a whole.
+  Self-merges compare account IDs. Only a matching bypass result for the
+  target ref and merge SHA counts as a bypass. Labels come from the merge
+  event. Review alerts match the configured admin team slug or a review
+  team form opened in Dev-Requests. Native requests to join a team are
+  outside this feed.
+- A completed push workflow that fails on a protected branch triggers a
+  failure alert. The next successful run or rerun on that branch for that
+  workflow triggers a recovery. PR, scheduled and manual runs are excluded.
+- The monitor processes up to 40 queued signals per minute. Every ten minutes
+  it checks organization policies, app installations and granted permissions,
+  invitations, organization webhooks, the App's own hook, and Actions secret
+  and variable metadata. An invitation whose disappearance cannot be explained
+  is marked ended. An uninstalled App registration is invisible to this scan.
+- Four repos per minute rotate through branch protection, webhook, secret,
+  variable and environment checks. At 346 repos a pass takes about 87 minutes
+  before delays. The monitor reserves 500 API requests for other operations.
+  Existing settings and permission scans also feed the relay every ten minutes.
+  The first successful observation per resource is a silent baseline. A failed
+  read preserves the previous snapshot. Changes reversed between scans can
+  escape detection and snapshots usually lack the actor. The monitor discards
+  variable values, fingerprints hook destinations and never requests secret values.
+- Confirm App read access for repository contents, PRs, issues, Actions,
+  administration or rulesets, webhooks, environments, secrets and variables,
+  and organization administration, members, webhooks, Actions policy settings,
+  secrets and variables. Endpoint availability also depends on the plan and
+  GitHub's token restrictions. The monitor reports missing subscriptions,
+  inaccessible checks and lost repositories. Repeated identical errors are
+  suppressed for a day. After the first check, the relay flags 15 minutes
+  without a completed tick. Check **Relay** for the last check time.
+- Deploy the relay first, then the webhook Worker and app Worker. The webhook
+  Worker owns the SQLite-backed `AdminMonitor` object and a minute cron.
+  It uses the existing NH-Dashbot credentials. Discord URLs stay in the relay.
+  Verify a heartbeat and inspect monitoring failures before relying on coverage.
+
 ### Which events are listed
 
-Only the events the org webhook is subscribed to. Anything else never reaches
-the relay, so there's nothing to filter. The subscription is read three ways,
-best first:
+The admin page always lists Dashboard alerts separately. For native events,
+the page reads subscriptions in this order:
 
 1. **From GitHub.** The app Worker reads the hook with NH-Dashbot
    (`GET /orgs/{org}/hooks/{id}`, the id coming from the `X-GitHub-Hook-ID` of
@@ -3949,12 +3998,13 @@ public channel, since it's the rules that keep things out of that one. With no
 admin URL set it's dropped. An admin-webhook delivery is sent to the admin
 channel either way.
 
-**A Discord failure is a GitHub failure.** When Discord refuses (or rate-limits
-for longer than the relay will wait) the relay answers GitHub with a 502, so the
-delivery shows as failed on the org webhook's Recent Deliveries page and can be
-redelivered from there. Nothing redelivers them automatically. A mirror or
-card with no admin URL set is the exception: that's a setting to fix, so
-GitHub is told it went fine.
+**Delivery retries.** The relay acknowledges queued admin cards as soon as
+they are stored. It paces sends, retries 429s, server errors and network
+failures with backoff, and records the final outcome in Recent deliveries.
+Failed public deliveries and pings also enter the retry queue. A ping retry
+does not resend a successful message. Oversized failed payloads require manual
+redelivery. Exhausted retries produce one admin alert. If the admin destination
+itself is down, check the delivery log and Worker logs.
 
 It's separate from the `nh-dashboard` webhook Worker on purpose: a dashboard
 deploy or a D1 problem can't stop the Discord feed. It doesn't use D1 at all, so
@@ -4016,6 +4066,9 @@ Until step 1, mirrored deliveries are logged with Discord `no url` and go
 nowhere.
 
 ### Testing
+
+`npm run test:admin-monitor` exercises the monitor, combined alerts, snapshots,
+heartbeat and durable retries with simulated deliveries.
 
 `npm run test:relay` covers the rules (repo overrides included), the mirror,
 the object (two webhooks side by side, moving the old single set over, logging,

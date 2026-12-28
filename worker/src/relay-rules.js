@@ -150,6 +150,14 @@ export function decider(raw, hook = "public") {
   const admin = hookOf(hook) === "admin";
   const dropped = new Set(rules.dropRepos.map((r) => r.toLowerCase()));
   return (facts) => {
+    // Preview and delivery must agree even when a PR matches several alerts.
+    if (admin && facts.events?.length) {
+      const active = facts.events.map(event => ({ ...facts, event })).filter(f => passes(f).send);
+      if (active.length) {
+        const ping = [...new Set(active.flatMap(f => pingsFor(rules.pings, f)))];
+        return { to: "admin", reason: null, event: active[0].event, ping };
+      }
+    }
     const { send, reason } = passes(facts);
     if (send) return { to: admin ? "admin" : "public", reason: null, ping: pingsFor(rules.pings, facts) };
     if (admin || !rules.mirror.on || rules.mirror.skip.includes(mirrorKind(reason))) return { to: null, reason };

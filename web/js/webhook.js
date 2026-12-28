@@ -1,7 +1,7 @@
 import { API } from "./live.js";
 import { avatar, esc, personName, safeUrl } from "./format.js";
 import { keepScroll } from "./scroll.js";
-import { actionLabel, actionsOf, ADMIN_EVENTS, EVENT_ORDER, eventLabel, MIRROR_REASONS, REASONS, WEBHOOK_EVENTS } from "./webhook-catalog.js";
+import { actionLabel, actionsOf, ADMIN_EVENTS, DETECTED, EVENT_ORDER, eventLabel, MIRROR_REASONS, REASONS, WEBHOOK_EVENTS } from "./webhook-catalog.js";
 import { loadRepoList, onRepoList, repoList, repoListDue, repoListError, repoListLoading } from "./repo-list.js";
 
 const REFRESH_MS = 30_000;
@@ -130,6 +130,7 @@ function listedEvents(rules) {
   const seen = new Set(deliveries().map((d) => d.event));
   const base = subscribed() ?? [...(feed === "admin" ? ADMIN_EVENTS : WEBHOOK_EVENTS.map(([e]) => e)), ...seen];
   const names = new Set(base);
+  if (feed === "admin") for (const [event] of DETECTED) names.add(event);
   const stray = Object.keys(rules ?? {}).filter((e) => !names.has(e));
   const order = (e) => EVENT_ORDER.get(e) ?? 1000;
   const sorted = [...names].sort((a, b) => order(a) - order(b) || a.localeCompare(b));
@@ -156,7 +157,7 @@ function hookLine() {
   const name = feed === "admin" ? "The admin webhook" : "The webhook";
   let text;
   if (hook?.events?.includes("*")) text = `${name} sends every event${from ? `, ${from} ${esc(ago(hook.readAt))}` : ""}.`;
-  else if (hook?.events?.length) text = `${name} is subscribed to ${plural(hook.events.length, "event")}${from ? `, ${from}${hook.source === "github" ? ` ${esc(ago(hook.readAt))}` : ""}` : ""}. Only those are listed.`;
+  else if (hook?.events?.length) text = `${name} is subscribed to ${plural(hook.events.length, "event")}${from ? `, ${from}${hook.source === "github" ? ` ${esc(ago(hook.readAt))}` : ""}` : ""}.${feed === "admin" ? " Dashboard alerts are listed separately below." : " Only those are listed."}`;
   else text = `${name}'s events aren't known yet, so every event${feed === "admin" ? " it's meant for" : ""} is listed.`;
   const warn = hook?.error ? `<span class="wh-bad">${esc(hook.error)}</span>` : "";
   const inactive = hook?.active === false ? `<span class="wh-bad">${name} is switched off on GitHub.</span>` : "";
@@ -167,8 +168,9 @@ function statusCard() {
   const list = deliveries();
   const since = Date.now() - DAY_MS;
   const day = list.filter((d) => new Date(d.at).getTime() >= since);
-  const sent = day.filter((d) => destOf(d) === home()).length;
-  const mirrored = feed === "public" ? day.filter((d) => destOf(d) === "admin").length : 0;
+  const delivered = d => Number(d.discord) >= 200 && Number(d.discord) < 300;
+  const sent = day.filter((d) => destOf(d) === home() && delivered(d)).length;
+  const mirrored = feed === "public" ? day.filter((d) => destOf(d) === "admin" && delivered(d)).length : 0;
   const dropped = day.filter((d) => !destOf(d)).length;
   const failures = day.filter(failedSend).length;
   const fact = (label, value, extra = "") => `<div class="wh-fact"><span class="sub">${esc(label)}</span><strong>${value}</strong>${extra}</div>`;
@@ -187,9 +189,10 @@ function statusCard() {
         ${fact(feed === "admin" ? "Sent to the admin channel" : "Sent to the public channel", sent.toLocaleString())}
         ${feed === "public" ? fact("Mirrored to admin", mirrored.toLocaleString()) : ""}
         ${fact("Dropped", dropped.toLocaleString())}
-        ${fact("Discord errors", failures.toLocaleString(), failures ? `<span class="sub wh-bad">GitHub shows these as failed; redeliver from the org webhook page</span>` : "")}
+        ${fact("Discord errors", failures.toLocaleString(), failures ? `<span class="sub wh-bad">Check recent deliveries for failures after retries</span>` : "")}
       </div>
       ${hookLine()}
+      ${feed === "admin" ? `<p class="wh-hookline"><span class="sub${data.monitor?.stale ? " wh-bad" : ""}">Dashboard monitor · ${data.monitor ? "last check " + esc(ago(data.monitor.at)) : "waiting for first check"}</span></p>` : ""}
       ${feed === "public" ? mirrorLine() : ""}
       ${empty}
     </div>
@@ -373,7 +376,11 @@ function eventsCard() {
       <div class="repochips wh-chips">${chips}</div>
     </details>`;
   };
-  const rows = names.map((e) => row(e)).join("") +
+  const detected = new Set(DETECTED.map(([e]) => e));
+  const rows = names.filter(e => !detected.has(e)).map(e => row(e)).join("") +
+    (feed === "admin" ? `<h3>Dashboard alerts</h3>
+      <p class="hint">Detected from NH-Dashbot and periodic checks. Matching merge alerts share one message and combine pings. The first settings scan establishes a baseline.</p>
+      ${DETECTED.map(([e]) => row(e)).join("")}` : "") +
     stray.map((e) => row(e, ` <span class="pill unknown" title="The webhook isn't subscribed to this, so the rule never applies">not subscribed</span>`)).join("");
   const title = scope ? `Events for ${esc(scope)}` : "Events";
   const sub = scope
@@ -396,7 +403,7 @@ function sendersCard() {
   const pushes = feed === "admin"
     ? `<div class="wh-field">
         <span class="wh-label">Pushes</span>
-        <span class="sub">Only force pushes to a repo's default branch get past the relay on this webhook; every other push is ignored before these rules and isn't logged.</span>
+        <span class="sub">The org webhook handles default branch force pushes. Dashboard alerts cover other protected branches and direct commits.</span>
       </div>`
     : `<div class="wh-field">
         <span class="wh-label">Pushes</span>

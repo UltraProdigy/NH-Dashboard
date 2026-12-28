@@ -2228,9 +2228,9 @@ Object keeps (the newest 500).
 | Field | Meaning |
 |---|---|
 | **Last 24 hours** | Logged deliveries whose `at` is within 24 hours of now. Pings aren't logged |
-| **Sent to Discord** | Of those, the ones the rules let through, whatever Discord answered |
-| **Dropped** | Received minus sent |
-| **Discord errors** | Sent ones whose Discord answer is anything but a 2xx, once it has one. A delivery still `pending` doesn't count |
+| **Sent to Discord** | Messages accepted by Discord with a 2xx response for the selected channel |
+| **Dropped** | Deliveries without a destination after applying the rules |
+| **Discord errors** | Routed messages with a final non-2xx result. A delivery still `pending` doesn't count |
 | **Empty case** | Zeros, and "none" for the last delivery |
 
 Past 500 deliveries a day the 24-hour figures undercount, because the oldest

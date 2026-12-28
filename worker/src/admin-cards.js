@@ -335,3 +335,21 @@ export function adminCard(event, payload, env = {}) {
     message: { username: "GitHub", avatar_url: GITHUB_AVATAR, allowed_mentions: { parse: [] }, embeds: [embed] },
   };
 }
+
+// Only trusted, internally derived alerts use this formatter. User-supplied text
+// cannot introduce links, role mentions or extra fields.
+export function detectedCard(a) {
+  const title = clip([a.headline, a.repo, a.private && "private"].filter(Boolean).join(" · "), 256);
+  const url = safe(a.url);
+  const embed = {
+    title, color: a.danger ? RED : a.action === "recovered" ? GREEN : ORANGE,
+    timestamp: new Date().toISOString(),
+    footer: { text: words(a.event) },
+    description: clip((a.lines ?? []).filter(Boolean).map(md).join("\n"), 4000) || undefined,
+  };
+  if (a.sender) embed.author = { name: clip(a.sender, 256) };
+  if (url) embed.url = url;
+  return { text: title, url, message: {
+    username: "GitHub", avatar_url: GITHUB_AVATAR, allowed_mentions: { parse: [] }, embeds: [embed],
+  } };
+}

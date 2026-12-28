@@ -32,6 +32,15 @@ name = "REVIEW_REQUESTS"
 class_name = "ReviewRequests"
 script_name = "nh-dashboard-app"
 
+[[durable_objects.bindings]]
+name = "ADMIN_MONITOR"
+class_name = "AdminMonitor"
+
+[[durable_objects.bindings]]
+name = "DISCORD_RELAY"
+class_name = "DiscordRelay"
+script_name = "nh-discord-relay"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["EventLog"]
@@ -40,13 +49,18 @@ new_sqlite_classes = ["EventLog"]
 tag = "v2"
 new_sqlite_classes = ["Permissions"]
 
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["AdminMonitor"]
+
 # The recompute. Ten minutes is a debounce, not a poll: the job returns
 # immediately when `dirty` is 0, so a quiet stretch costs one read per tick.
 #
 # Keep the interval under an hour. A cron trigger at or above hourly gets a
 # different CPU ceiling than one below it, and nothing here needs the trade.
 [triggers]
-crons = ["*/10 * * * *"]
+# A separate minute tick drains webhook signals and rotates repo checks.
+crons = ["*/10 * * * *", "* * * * *"]
 
 # Secrets are set with `wrangler secret put`, never written here:
 #

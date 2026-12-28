@@ -3,10 +3,10 @@ import { summarise } from "./event-log.js";
 import { factsOf, forcedToDefault, RELAY_NAME } from "./relay-rules.js";
 import { adminCard, pingMessage, withPing } from "./admin-cards.js";
 import { DiscordRelay } from "./discord-relay.js";
+import { forward, postCard } from "./discord-post.js";
 
 export { DiscordRelay };
-
-const MAX_WAIT_MS = 4000;
+export { forward, postCard, discordTarget, plainTarget } from "./discord-post.js";
 
 const FEEDS = {
   "/": { hook: "public", secret: (env) => env.GITHUB_WEBHOOK_SECRET },
@@ -14,73 +14,6 @@ const FEEDS = {
 };
 
 const json = (body, status = 200) => Response.json(body, { status });
-
-function cleanUrl(base) {
-  if (!base) return null;
-  try {
-    const url = new URL(base);
-    url.pathname = url.pathname.replace(/\/+$/, "");
-    return url;
-  } catch {
-    return null;
-  }
-}
-
-export function discordTarget(base) {
-  const url = cleanUrl(base);
-  if (!url) return null;
-  if (!url.pathname.endsWith("/github")) url.pathname += "/github";
-  return url.toString();
-}
-
-export function plainTarget(base) {
-  const url = cleanUrl(base);
-  if (!url) return null;
-  url.pathname = url.pathname.replace(/\/github$/, "");
-  return url.toString();
-}
-
-function retryAfterMs(res, body) {
-  const header = Number(res.headers.get("retry-after"));
-  const seconds = Number.isFinite(body?.retry_after) ? body.retry_after : Number.isFinite(header) ? header : null;
-  return seconds === null ? null : Math.ceil(seconds * 1000);
-}
-
-async function post(target, headers, body, { fetchImpl = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
-  for (let attempt = 1; ; attempt++) {
-    let res;
-    try {
-      res = await fetchImpl(target, { method: "POST", headers, body });
-    } catch (err) {
-      return { ok: false, discord: "error", detail: String(err) };
-    }
-    if (res.ok) return { ok: true, discord: res.status };
-    const text = await res.text().catch(() => "");
-    let parsed = null;
-    try { parsed = JSON.parse(text); } catch {}
-    const wait = res.status === 429 ? retryAfterMs(res, parsed) : null;
-    if (attempt === 1 && wait !== null && wait <= MAX_WAIT_MS) {
-      await sleep(wait);
-      continue;
-    }
-    return { ok: false, discord: res.status, detail: parsed?.message ?? text.slice(0, 200) };
-  }
-}
-
-export async function forward(base, { event, delivery, userAgent, raw }, opts = {}) {
-  const target = discordTarget(base);
-  if (!target) return { ok: false, discord: "no url", detail: "no Discord webhook URL is set" };
-  const headers = { "content-type": "application/json", "x-github-event": event };
-  if (delivery) headers["x-github-delivery"] = delivery;
-  if (userAgent) headers["user-agent"] = userAgent;
-  return post(target, headers, raw, opts);
-}
-
-export async function postCard(base, message, opts = {}) {
-  const target = plainTarget(base);
-  if (!target) return { ok: false, discord: "no url", detail: "no Discord webhook URL is set" };
-  return post(target, { "content-type": "application/json" }, JSON.stringify(message), opts);
-}
 
 function describe(event, payload) {
   let line = null;
@@ -145,7 +78,7 @@ export async function handleRelay(request, env, ctx, opts = {}) {
     try {
       const res = await stub.fetch(`https://relay/decide?hook=${feed.hook}`, {
         method: "POST",
-        body: JSON.stringify({ id: delivery, hookId, at: new Date().toISOString(), facts, ...summary }),
+        body: JSON.stringify({ id: delivery, hookId, at: new Date().toISOString(), facts, ...summary, message: card?.message }),
       });
       if (res.ok) decision = await res.json();
       else console.error(JSON.stringify({ at: "decide", feed: feed.hook, delivery, status: res.status }));
@@ -155,6 +88,7 @@ export async function handleRelay(request, env, ctx, opts = {}) {
   }
 
   const base = { feed: feed.hook, event, action: facts.action, repo: facts.repo, delivery };
+  if (decision.queued) return json({ ok: true, queued: true, to: "admin" });
   if (!decision.to) {
     console.log(JSON.stringify({ ...base, to: null, reason: decision.reason }));
     return json({ ok: true, sent: false, to: null, reason: decision.reason });
@@ -178,6 +112,17 @@ export async function handleRelay(request, env, ctx, opts = {}) {
   }
 
   if (stub && decision.logged) {
+    if (!out.ok || pinged?.ok === false) {
+      const retry = {
+        id: decision.id, event, to: decision.to, repo: facts.repo, ping,
+        text: summary.text, pingOnly: out.ok,
+        message: inCard ? withPing(card.message, ping) : null,
+        // Avoid retaining oversized public payloads in SQLite.
+        github: !inCard && !out.ok && raw.length < 200000 ? { event, delivery, raw } : null,
+      };
+      const res = await stub.fetch("https://relay/retry", { method: "POST", body: JSON.stringify(retry) });
+      if (res.ok) return json({ ok: true, queued: true, to: decision.to });
+    }
     const outcome = { id: decision.id, discord: out.discord, detail: out.detail };
     if (pinged) outcome.ping = { discord: pinged.discord, detail: pinged.detail };
     later(stub.fetch("https://relay/outcome", { method: "POST", body: JSON.stringify(outcome) }), "outcome");
