@@ -66,6 +66,8 @@ const hasTagCommits = (repo) => repo.releases.nodes.every((r) => "tagCommit" in 
 
 const REVIEW_PANELS = ["approvedUnmerged", "changesRequested"];
 const MAX_PAGES = 4;
+// GitHub can report no PR for a commit right after its merge.
+const SETTLE_MS = 5 * 60_000;
 
 const bare = (repo) => String(repo).split("/").pop();
 const key = (repo, number) => `${bare(repo)}#${number}`;
@@ -234,6 +236,16 @@ async function rangeInputs(db) {
   return inputs;
 }
 
+const unconfirmed = (cached) => Boolean(cached?.range?.directCommits) && !cached.confirmed;
+
+// A direct commit only counts as one once a later check of the same range agrees.
+function confirmDirect(range, earlier) {
+  if (!range?.directCommits) return { range };
+  const since = earlier ? earlier.since ?? 0 : Date.now();
+  if (Date.now() - since >= SETTLE_MS) return { range, since, confirmed: true };
+  return { range: { ...range, commitsAheadApprox: true, unverified: true }, since };
+}
+
 async function checkRanges(db, token, org, inputs, repos, remaining = 200) {
   // Bound a cold sweep. The next tick reuses finished comparisons and picks
   // up pending ones. A short read must never claim a complete eligible count.
@@ -260,7 +272,7 @@ async function checkRanges(db, token, org, inputs, repos, remaining = 200) {
     const candidates = published(repo.releases.nodes).filter((r) => !isPre(r) && eligible(r));
     const key = JSON.stringify([branch, head, lines, candidates.map((r) => [r.tagName, r.publishedAt])]);
     const cached = JSON.parse(previous);
-    if (cached?.key === key && !cached.range?.commitsAheadApprox && !cached.range?.unverified) return;
+    if (cached?.key === key && !cached.range?.commitsAheadApprox && !cached.range?.unverified && !unconfirmed(cached)) return;
     const full = hasTagCommits(repo);
     const needsRequest = !full || (candidates.length ? candidates[0].tagCommit?.oid !== head : repo.releases.pageInfo?.hasNextPage);
     let range;
@@ -272,19 +284,27 @@ async function checkRanges(db, token, org, inputs, repos, remaining = 200) {
         console.warn(`Release history unavailable for ${repo.name}: ${err.message}`);
       }
     }
-    if (range === undefined || range?.commitsAheadApprox || range?.unverified) pending++;
     // Don't keep showing an exact count for an old HEAD on a short read.
-    if (range === undefined && (!cached?.key || cached.key === key)) return;
-    const value = JSON.stringify(range === undefined ? { dirty: crypto.randomUUID() } : { key, branch, range });
+    if (range === undefined && (!cached?.key || cached.key === key)) {
+      pending++;
+      return;
+    }
+    const value = JSON.stringify(range === undefined ? { dirty: crypto.randomUUID() } : { key, branch, ...confirmDirect(range, cached?.key === key ? cached : null) });
+    const { range: kept } = JSON.parse(value);
+    if (kept === undefined || kept?.commitsAheadApprox || kept?.unverified) pending++;
     if (previous === value) return;
     writes.push(db.prepare(`
       INSERT INTO meta (key, value) VALUES (?, ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value = ?`)
       .bind("release-range:" + repo.name, value, previous));
   }
-  // Give unseen repos a turn before retrying expensive partial comparisons.
-  const ordered = repos.filter((r) => inputs.has(r.name)).sort((a, b) =>
-    Number(!!inputs.get(a.name).previous) - Number(!!inputs.get(b.name).previous));
+  // Give unseen repos a turn first, then ones an unconfirmed direct commit may be hiding.
+  const turn = ({ name }) => {
+    const cached = JSON.parse(inputs.get(name).previous);
+    if (!cached) return 0;
+    return unconfirmed(cached) && cached.range.directCommits === cached.range.commitsAhead ? 1 : 2;
+  };
+  const ordered = repos.filter((r) => inputs.has(r.name)).sort((a, b) => turn(a) - turn(b));
   for (let i = 0; i < ordered.length; i += 4) {
     await Promise.all(ordered.slice(i, i + 4).map(check));
   }

@@ -1142,7 +1142,9 @@ ten seconds as failed.
 - The Worker checks published releases, stable tag commits and default heads.
   If a release's tag is gone, it looks for the next older stable release on
   the default branch. With no comparable release, the repo stays off the card.
-  It reuses completed comparisons when the head and stable candidates match.
+  It reuses completed comparisons when the head and stable candidates match,
+  except that a commit with no PR is checked again at least 5 minutes later,
+  because GitHub can be slow to link a PR after its merge.
   The next ten-minute tick retries incomplete comparisons. This can recover
   missing commits for the release card without importing them into other panels.
 

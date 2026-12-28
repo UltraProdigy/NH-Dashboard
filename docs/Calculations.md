@@ -1250,6 +1250,18 @@ time when known and publication time otherwise. The live Worker stores the
 classified comparison in `meta` per repo. A default push, stable release or
 change to the base tag invalidates it. Verification retries incomplete ranges.
 
+**Direct commits need two checks.** GitHub can say a commit has no PR for a
+moment after its merge. So a commit with no PR only counts as direct for good
+once a check at least 5 minutes after the first one agrees:
+
+```
+confirmed  =  directCommits > 0  and  now − first seen ≥ 5 min
+```
+
+Until then the range shows as `≈` and is checked again on the next tick. The
+count uses the D1 estimate meanwhile when it has one, which knows the PR from
+the merge webhook. A range saved without a first-seen time is checked once more.
+
 **Snapshot lines.** A release on a snapshot's line (a 2.9.x patch made after
 master moved to 2.10) isn't master's latest release, so it's left out before
 picking the newest:

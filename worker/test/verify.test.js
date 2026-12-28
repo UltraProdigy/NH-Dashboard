@@ -383,7 +383,7 @@ console.log("\nstable tag comparisons on the live and static cards");
   const live = await readLive();
   check("Verify recovers merged changes missing from D1, skipping a maintenance tag and both kinds of pre",
     [live?.tagName, live?.commitsAhead, live?.prs?.[0]?.number, live?.directCommits, live?.commitsAheadApprox],
-    ["1.2.4", 2, 42, 1, false]);
+    ["1.2.4", 2, 42, 1, true]);
   raw.exec("UPDATE panel_cache SET json = '[]' WHERE name = 'needsRelease'");
   check("manual verification rebuilds even if no database repairs are due", (await readLive())?.commitsAhead, 2);
 
@@ -425,6 +425,8 @@ console.log("\nstable tag comparisons on the live and static cards");
   check("a full page of prereleases cannot hide the stable tag", [(await readLive())?.tagName, (await needsRelease())[0]?.tagName], ["1.2.4", "1.2.4"]);
   const missing = { ...release("1.2.10", stable, 1), tagCommit: null };
   repo.releases.nodes.unshift(missing);
+  await verifyDreamPanel(env, { reason: "button" });
+  raw.prepare("UPDATE meta SET value = json_set(value, '$.since', 0) WHERE key = ?").run("release-range:" + repo.name);
   const fallback = await verifyDreamPanel(env, { reason: "button" });
   check("a deleted tag falls through to an older stable release on the next page",
     [fallback.checked.ranges.pending, readPanel()[0]?.tagName, (await needsRelease())[0]?.tagName],
@@ -448,6 +450,36 @@ console.log("\nstable tag comparisons on the live and static cards");
   await readLive();
   check("the org sweep leaves tag commits to the per-repo lookup",
     sweeps.length > 0 && sweeps.every((q) => !q.includes("tagCommit")), true);
+
+  const key = "release-range:" + repo.name;
+  const cache = () => JSON.parse(row("SELECT value FROM meta WHERE key = ?", key).value);
+  const setCache = (v) => raw.prepare("UPDATE meta SET value = ? WHERE key = ?").run(JSON.stringify(v), key);
+  const graph = routes["POST /graphql"];
+  let linked = false;
+  const pr = (number) => ({ associatedPullRequests: { totalCount: 1, nodes: [{ number, title: "Fix", author: { login: "Dream" } }] } });
+  routes["POST /graphql"] = (url, body) => body.query.includes("associatedPullRequests")
+    ? { data: { repository: { c0: pr(42), c1: linked ? pr(43) : { associatedPullRequests: { totalCount: 0, nodes: [] } } } } }
+    : graph(url, body);
+  await handleEvent(db, "push", { repository, ref: "refs/heads/master", commits: [{ id: head, timestamp: at(2) }] });
+  await verifyReleasePush(env, repo.name);
+  check("a PR GitHub has not linked yet is not final", [cache().range.directCommits, cache().range.unverified, cache().confirmed], [1, true, undefined]);
+  linked = true;
+  await readLive();
+  check("the next check finds the late PR link", [cache().range.directCommits, cache().range.prs.map((p) => p.number), cache().range.unverified], [0, [42, 43], false]);
+
+  const { since, confirmed, ...old } = cache();
+  setCache({ ...old, range: { ...old.range, directCommits: 1, prs: old.range.prs.slice(0, 1) } });
+  check("a wrong direct commit saved before this check existed is corrected", (await readLive())?.prs?.length, 2);
+
+  linked = false;
+  setCache({ ...cache(), range: { ...cache().range, directCommits: 1, unverified: true }, since: Date.now() - 6 * 60_000 });
+  await readLive();
+  check("a real direct commit is confirmed by a later check", [cache().range.directCommits, cache().range.unverified, cache().confirmed], [1, false, true]);
+  calls = [];
+  await readLive();
+  check("and is not compared again", calls.some((c) => c.includes("/compare/")), false);
+  routes["POST /graphql"] = graph;
+
   repo.defaultBranchRef.target.oid = stable;
   check("dev-only changes leave an unchanged master off both cards", [await needsRelease(), await readLive()], [[], undefined]);
 }
