@@ -4,6 +4,9 @@ const organization = "GTNewHorizons";
 const settings = {
   ORG_MANAGER_APP_ID: "5299242",
   ORG_MANAGER_REPO: `${organization}/NH-Org-Manager`,
+  DEV_REQUESTS_DEVELOPERS_TEAM: "1927065",
+  DEV_REQUESTS_HIATUS_TEAM: "20917922",
+  DEV_REQUESTS_MOD_REVIEW_TEAM_ID: "20924150",
   DEV_REQUESTS_REPO: `${organization}/Dev-Requests`,
   DEV_REQUESTS_CAPE_REPO: `${organization}/CustomGTCapeHook-Cape-List`,
 };

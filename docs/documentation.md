@@ -143,6 +143,9 @@ The code is NH-Org-Manager's, copied as-is into `worker/src/dev-requests/` (its
 NH-Org-Manager and copy it again. Org-Manager needs **Issues: Read and write** on
 Dev-Requests and the cape list repo, plus the **Members: Read and write** the
 Permissions page already uses. `npm run test:dev-requests` covers the hand-off.
+Self-service review teams are discovered from GitHub: visible teams ending in
+` Review` directly under Developers or Mod Specific Review. The issue form is
+only a selection aid; the requester confirms the full proposed membership list.
 
 ### Review requests
 

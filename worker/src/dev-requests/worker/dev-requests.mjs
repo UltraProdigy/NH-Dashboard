@@ -2,7 +2,7 @@ import { paginate } from "../scripts/lib/github-pagination.mjs";
 import { capeIssueBody, InvalidCapeRequest, issueRevision, readCapeForm } from "./dev-request-capes.mjs";
 import {
   approvedReaction, buildTeamProposal, getTeamCatalog, InvalidTeamRequest, parseTeamForm,
-  parseTeamProposal, planMembership, readMembership, reconcileMembership, requestKind, REVIEW_TEAMS, validateTeamSelection,
+  parseTeamProposal, planMembership, readMembership, reconcileMembership, requestKind, validateTeamSelection,
 } from "./dev-request-teams.mjs";
 import { createWorkerGithubRequest } from "./github.mjs";
 
@@ -27,15 +27,14 @@ export function readDevRequestConfig(env, owner) {
     }
   }
   if (capeRepo?.toLowerCase() === repository.toLowerCase()) throw new Error("Configure a separate repository for the cape list.");
-  const reviewSlugs = JSON.parse(env.DEV_REQUESTS_REVIEW_TEAM_SLUGS || "{}");
-  if (!reviewSlugs || Array.isArray(reviewSlugs) || typeof reviewSlugs !== "object"
-      || Object.entries(reviewSlugs).some(([label, slug]) => !REVIEW_TEAMS.includes(label) || !/^[a-z0-9-]+$/i.test(slug))) {
-    throw new Error("DEV_REQUESTS_REVIEW_TEAM_SLUGS must map form labels to GitHub team slugs.");
+  const modReviewTeamId = Number(env.DEV_REQUESTS_MOD_REVIEW_TEAM_ID || 0);
+  if (!Number.isSafeInteger(modReviewTeamId) || modReviewTeamId < 0) {
+    throw new Error("DEV_REQUESTS_MOD_REVIEW_TEAM_ID must be a GitHub team ID.");
   }
   return {
     owner,
     repository,
-    reviewSlugs,
+    modReviewTeamId,
     developers: env.DEV_REQUESTS_DEVELOPERS_TEAM || "Developers",
     hiatus: env.DEV_REQUESTS_HIATUS_TEAM || "Developers on Hiatus",
     capeRepo,
@@ -89,7 +88,7 @@ function revisionKey(revision) {
 async function teamContext(request, config, issue, kind) {
   const catalog = await getTeamCatalog(request, config);
   const current = await readMembership(request, config, catalog, issue.user, kind);
-  const teamIds = [catalog.developers, catalog.hiatus, ...catalog.review.values()].map(({ id, slug }) => id ?? slug);
+  const teamIds = [catalog.developers, catalog.hiatus, ...catalog.review.values()].map(({ id, name }) => [id, name]);
   return { catalog, current, fingerprint: JSON.stringify([current, teamIds]) };
 }
 
@@ -125,7 +124,7 @@ async function makeProposal({ work, issue, config, request, issuePath, appId, no
     let valid = true;
     if (!selection) {
       try {
-        selection = parseTeamForm(work.kind, issue.body);
+        selection = parseTeamForm(work.kind, issue.body, context.catalog);
       } catch (error) {
         if (!(error instanceof InvalidTeamRequest)) throw error;
         selection = [];
@@ -191,8 +190,8 @@ async function processTeamRequest({ work, issue, config, request, issuePath, app
     if (revision.lastEditedAt && revision.editor?.databaseId !== issue.user.id) {
       throw new InvalidTeamRequest("Only the requester can edit the proposal for approval.");
     }
-    selection = parseTeamProposal(revision.body);
     context = await teamContext(request, config, issue, work.kind);
+    selection = parseTeamProposal(revision.body, context.catalog);
     validateTeamSelection(context.catalog, work.kind, selection, context.current);
   } catch (error) {
     if (!(error instanceof InvalidTeamRequest)) throw error;

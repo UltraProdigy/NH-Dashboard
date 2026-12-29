@@ -1,12 +1,5 @@
 import { paginate } from "../scripts/lib/github-pagination.mjs";
 
-export const REVIEW_TEAMS = Object.freeze([
-  "ASM / Mixins Review", "Developer Review", "Game Balance Review", "Localization Review",
-  "AE2 Review", "Botania Review", "NEI Review", "Thaumcraft Review",
-  "MUI / GUI Review", "Multiblock Review", "Performance Review", "Rendering Review",
-  "Scala Review", "Texture / Art Review", "Worldgen Review",
-]);
-
 const HIATUS_OPTIONS = ["I'm going on Hiatus", "I'm coming back from Hiatus"];
 const FORM_FIELD = { review: "Review teams I want to be a part of:", hiatus: "Hiatus status" };
 const TITLES = { "Change Review Teams": "review", "Change Hiatus Status": "hiatus", "Cape Request": "cape" };
@@ -18,35 +11,35 @@ export function requestKind(title) {
   return match ? TITLES[match] : null;
 }
 
-export function parseTeamForm(kind, body) {
+export function parseTeamForm(kind, body, catalog) {
   const lines = (body ?? "").trim().split(/\r?\n/);
   if (lines.shift()?.trim() !== `### ${FORM_FIELD[kind]}`) {
     throw new InvalidTeamRequest(`The ${FORM_FIELD[kind]} field is missing.`);
   }
   const value = lines.join("\n").trim();
-  return parseSelection(kind, value === "_No response_" && kind === "review" ? "None" : value);
+  return parseSelection(kind, value === "_No response_" && kind === "review" ? "None" : value, catalog);
 }
 
-export function parseTeamProposal(body) {
+export function parseTeamProposal(body, catalog) {
   const proposals = (body ?? "").split(/\r?\n/).filter((line) => /^\s*Proposed:/i.test(line));
   if (proposals.length !== 1) throw new InvalidTeamRequest("Use one Proposed line.");
   const value = proposals[0].trim().slice("Proposed:".length).trim();
-  return parseSelection("review", value);
+  return parseSelection("review", value, catalog);
 }
 
-function parseSelection(kind, value) {
+function parseSelection(kind, value, catalog) {
   if (kind === "hiatus") {
     if (HIATUS_OPTIONS.includes(value)) return [value];
     throw new InvalidTeamRequest("Choose Developers or Developers on Hiatus.");
   }
   if (/^none$/i.test(value)) return [];
   const entries = value.split(",").map((entry) => entry.trim());
-  const teams = new Map(REVIEW_TEAMS.map((name) => [name.toLowerCase(), name]));
+  const teams = new Map([...catalog.review.keys()].map((name) => [name.toLowerCase(), name]));
   return [...new Set(entries.map((entry) => {
     if (protectedTeam(entry)) throw new InvalidTeamRequest("Game Balance Leads is managed by admins.");
     if (groupingTeam(entry)) throw new InvalidTeamRequest("Mod Specific Review is a group. Choose the individual mod review teams.");
     const team = teams.get(entry.toLowerCase());
-    if (!team) throw new InvalidTeamRequest("Use the review team names from the form, separated by commas, or enter None.");
+    if (!team) throw new InvalidTeamRequest("Use the available review teams in GitHub, separated by commas, or enter None.");
     return team;
   }))];
 }
@@ -56,6 +49,7 @@ export function buildTeamProposal(current, proposed, valid = true) {
     `Current: ${current.join(", ") || "None"}`,
     `Proposed: ${valid ? proposed.join(", ") || "None" : "Choose a value"}`,
     "",
+    "Proposed is your full review team selection; omitted current review teams will be removed.",
     "Edit the Proposed line if needed, then react with 👍 to confirm.",
     "Unconfirmed requests expire after five minutes.",
   ].join("\n");
@@ -80,41 +74,60 @@ function groupingTeam(value) {
 
 function findTeam(teams, name) {
   const key = name.toLowerCase();
-  return teams.find((team) => team.slug.toLowerCase() === key || team.name.toLowerCase() === key);
+  const matches = teams.filter((team) => String(team.id) === key || team.slug.toLowerCase() === key || team.name.toLowerCase() === key);
+  if (matches.length > 1) throw new Error(`Ambiguous GitHub team: ${name}.`);
+  return matches[0];
 }
 
 export async function getTeamCatalog(request, config) {
   const teams = await paginate(request, `/orgs/${config.owner}/teams`);
+  const byId = new Map();
+  const slugs = new Set();
+  for (const team of teams) {
+    if (!Number.isSafeInteger(team.id) || typeof team.name !== "string" || typeof team.slug !== "string"
+        || byId.has(team.id) || slugs.has(team.slug.toLowerCase())) {
+      throw new Error("GitHub returned invalid or duplicate team identities.");
+    }
+    byId.set(team.id, team);
+    slugs.add(team.slug.toLowerCase());
+  }
   const developers = findTeam(teams, config.developers);
   const hiatus = findTeam(teams, config.hiatus);
-  if (!developers || !hiatus || developers.slug === hiatus.slug
+  if (!developers || !hiatus || developers.id === hiatus.id
       || [developers, hiatus].some(({ name, slug }) => protectedTeam(name) || protectedTeam(slug))) {
     throw new Error("Configure two distinct developer and hiatus teams in GitHub.");
   }
 
-  const used = new Set([developers.slug, hiatus.slug]);
-  const review = new Map();
-  for (const label of REVIEW_TEAMS) {
-    const team = findTeam(teams, config.reviewSlugs[label] ?? label);
-    if (!team) continue;
-    if (used.has(team.slug) || [team.name, team.slug].some((value) => protectedTeam(value) || groupingTeam(value))) {
-      throw new Error(`The review team mapping for ${label} overlaps with another or unmanaged team.`);
-    }
-    used.add(team.slug);
-    review.set(label, team);
-  }
-  const bySlug = new Map(teams.map((team) => [team.slug, team]));
-  function ancestor(team, slug) {
-    for (let parent = team.parent; parent; parent = bySlug.get(parent.slug)?.parent) {
-      if (parent.slug === slug) return true;
+  function ancestor(team, id) {
+    const seen = new Set([team.id]);
+    for (let parent = team.parent; parent; parent = byId.get(parent.id).parent) {
+      if (!byId.has(parent.id) || seen.has(parent.id)) throw new Error("GitHub returned an invalid team hierarchy.");
+      seen.add(parent.id);
+      if (parent.id === id) return true;
     }
     return false;
   }
-  if (ancestor(developers, hiatus.slug) || ancestor(hiatus, developers.slug)) {
+  if (ancestor(developers, hiatus.id) || ancestor(hiatus, developers.id)) {
     throw new Error("Configure developer and hiatus teams that do not inherit access from each other.");
   }
-  const activeReview = new Set([...review].filter(([, team]) => ancestor(team, developers.slug)).map(([label]) => label));
-  const descendants = new Map(teams.filter((team) => ancestor(team, developers.slug)).map((team) => [team.slug, team]));
+  const modReview = config.modReviewTeamId ? byId.get(config.modReviewTeamId) : findTeam(teams, "Mod Specific Review");
+  const parents = new Set([developers.id]);
+  if (modReview?.parent?.id === developers.id && modReview.id !== hiatus.id && modReview.privacy === "closed") parents.add(modReview.id);
+
+  // Self-service review teams are visible direct children of the trusted review parents.
+  const review = new Map();
+  const names = new Set();
+  for (const team of [...teams].sort((a, b) => a.name.localeCompare(b.name))) {
+    const { name, slug, id } = team;
+    if (team.privacy !== "closed" || !parents.has(team.parent?.id) || parents.has(id) || id === hiatus.id
+        || !/ Review$/i.test(name) || name !== name.trim() || /[,\r\n]/.test(name)
+        || [name, slug].some(value => protectedTeam(value) || groupingTeam(value))) continue;
+    if (names.has(name.toLowerCase())) throw new Error(`Ambiguous review team name: ${name}.`);
+    names.add(name.toLowerCase());
+    review.set(name, team);
+  }
+  const activeReview = new Set(review.keys());
+  const descendants = new Map(teams.filter((team) => ancestor(team, developers.id)).map((team) => [team.slug, team]));
   return { developers, hiatus, review, activeReview, descendants };
 }
 
@@ -183,9 +196,15 @@ export function planMembership(catalog, kind, selection, current) {
 
 export async function reconcileMembership(request, config, catalog, author, kind, selection, current,
   plan = planMembership(catalog, kind, selection, current), checkpoint = async () => {}) {
-  for (const { label, teamId, direct, descendant } of plan.steps.slice(plan.next)) {
-    const team = descendant ? catalog.descendants.get(label) : kind === "review" ? catalog.review.get(label) : catalog[label];
-    if (!team || (team.id ?? team.slug) !== teamId) throw new Error(`The approved team ${label} changed during the request.`);
+  const pending = plan.steps.slice(plan.next);
+  const resolve = ({ label, descendant }) => descendant ? catalog.descendants.get(label) : kind === "review" ? catalog.review.get(label) : catalog[label];
+  for (const step of pending) {
+    const team = resolve(step);
+    if (!team || team.id !== step.teamId) throw new Error(`The approved team ${step.label} changed during the request.`);
+  }
+  for (const step of pending) {
+    const { label, direct, descendant } = step;
+    const team = resolve(step);
     const isDirect = descendant ? current.descendants.includes(label) : kind === "review" ? current.review.includes(label) : current[label] === "direct";
     const path = `/orgs/${config.owner}/teams/${team.slug}/memberships/${encodeURIComponent(author.login)}`;
     if (direct && !isDirect) {
