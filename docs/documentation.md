@@ -3880,11 +3880,8 @@ their mentions in a single message. Disable all matching rules to silence it.
 - The monitor checks direct pushes to default and protected branches. It gives
   merge events 20 seconds to arrive, then checks the head commit against
   merged PRs for the same branch. The alert covers the push as a whole.
-  Self-merges compare account IDs. Only a matching bypass result for the
-  target ref and merge SHA counts as a bypass. Labels come from the merge
-  event. Review alerts match the configured admin team slug or a review
-  team form opened in Dev-Requests. Native requests to join a team are
-  outside this feed.
+- Review alerts match the configured admin team slug or a review team form
+  opened in Dev-Requests. Native requests to join a team are outside this feed.
 - A completed push workflow that fails on a protected branch triggers a
   failure alert. The next successful run or rerun on that branch for that
   workflow triggers a recovery. PR, scheduled and manual runs are excluded.
@@ -3913,6 +3910,46 @@ their mentions in a single message. Disable all matching rules to silence it.
   Worker owns the SQLite-backed `AdminMonitor` object and a minute cron.
   It uses the existing NH-Dashbot credentials. Discord URLs stay in the relay.
   Verify a heartbeat and inspect monitoring failures before relying on coverage.
+
+#### Merge alerts
+
+A merge alerts in these cases, each with its own switch under **Events**:
+
+| Event | When |
+|---|---|
+| `bypass_merge` | A required check had failed or not finished |
+| `self_bypass` | The same, and the author merged it |
+| `self_merge` | Every required check passed, but the author merged it without a valid approval |
+| `review_bypass` | Every required check passed, but someone else merged it past a required review |
+| `private_merge` | Any merge in a private repo |
+
+An approved PR with its required checks passing is a normal merge, whoever
+merged it. Untick `self_merge` to stop hearing about unapproved self-merges.
+Bypassing only something else, such as the merge queue or the merge method,
+doesn't alert, but is listed on a card sent for another reason.
+
+- What was bypassed comes from GitHub's rule suite for the merge commit, which
+  records each check as it stood at the merge. GitHub sometimes files it under
+  the PR's temporary merge commit, so one from the same person within a minute
+  also matches if that commit has the PR's head as a parent. Required checks from classic
+  branch protection aren't in rule suites, so those are compared with the PR's
+  head commit. Checks that rerun or finish after the merge don't change the
+  result. `success`, `neutral` and `skipped` count as passing.
+- The card lists the bypassed checks and every other check that had failed or
+  was still going, required or not.
+- For the label test (any check named `label-test`), the card quotes the reason
+  from that run's log, under `Label Test failed:` in Label-Sync's
+  `check-pr-label-policy.mjs`. If that wording changes, the card says the log
+  gives no condition. A label test that hadn't finished at the merge has no
+  reason yet, so the monitor waits up to about two minutes for one.
+- An approval counts if it is the reviewer's latest verdict at the merge, isn't
+  the author's own, and the reviewer has write access. A required review GitHub
+  says was bypassed, such as a missing code owner, isn't a valid approval.
+- Private repos can't have rulesets or branch protection on GitHub's free plan,
+  so there is nothing to bypass in them.
+- Rule suites need the App's repository **Administration: Read-only**, and label
+  test logs need **Actions: Read-only**. If GitHub refuses the rule suites, a
+  "Merge bypass checks" monitoring failure is sent, at most daily per repo.
 
 ### Which events are listed
 

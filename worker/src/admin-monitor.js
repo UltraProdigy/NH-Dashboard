@@ -1,8 +1,11 @@
 import { appJwt, installationToken, nextPage } from "./github.js";
-import { buildTransition, matchedSuite, prAlerts, sendAlerts, signalOf } from "./admin-signals.js";
+import { buildTransition, matchedSuites, mergeAlerts, reviewAlert, sendAlerts, signalOf } from "./admin-signals.js";
 import { changes, hookMetadata, scanOrg, scanRepo, checkBranches } from "./admin-settings.js";
+import { bypassed, checksAt, currentApprovals, isLabelTest, labelReasons, unfinished } from "./merge-checks.js";
 
 const minute = 60000;
+// The last API version that says which commit a PR was merged as.
+const MERGE_COMMIT = { version: "2022-11-28" };
 const keyOf = (...parts) => JSON.stringify(parts);
 
 export async function monitor(env, path, data = {}) {
@@ -80,29 +83,29 @@ export class AdminMonitor {
     }
   }
 
-  async request(path, token) {
+  async request(path, { token, redirect = "follow", version = "2026-03-10" } = {}) {
     const url = new URL(path, "https://api.github.com");
     if (url.origin !== "https://api.github.com") throw new Error("Invalid pagination origin");
     if (this.remaining < 500) throw new Error("API reserve");
-    const res = await fetch(url, { headers: {
+    const res = await fetch(url, { redirect, headers: {
       Authorization: "Bearer " + (token ?? await installationToken(this.env)), "User-Agent": "nh-dashboard",
-      Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2026-03-10",
+      Accept: "application/vnd.github+json", "X-GitHub-Api-Version": version,
     } });
     const left = res.headers.get("x-ratelimit-remaining");
     if (left != null) this.remaining = Number(left);
-    if (!res.ok) throw Object.assign(new Error("GitHub API error"), { status: res.status });
+    if (!res.ok && !(redirect === "manual" && res.status === 302)) throw Object.assign(new Error("GitHub API error"), { status: res.status });
     return res;
   }
 
-  async get(path) {
-    return (await this.request(path)).json();
+  async get(path, options) {
+    return (await this.request(path, options)).json();
   }
 
-  async list(path, field) {
+  async list(path, field, options) {
     const items = [];
     let page = path + (path.includes("?") ? "&" : "?") + "per_page=100";
     for (let n = 0; page && n < 50; n++) {
-      const res = await this.request(page);
+      const res = await this.request(page, options);
       const body = await res.json();
       const rows = field ? body[field] : body;
       if (!Array.isArray(rows)) throw new Error("Incomplete response");
@@ -154,8 +157,8 @@ export class AdminMonitor {
       });
       await this.check("NH-Dashbot webhook", async () => {
         const jwt = await appJwt(this.env);
-        const app = await (await this.request("/app", jwt)).json();
-        const config = await (await this.request("/app/hook/config", jwt)).json();
+        const app = await (await this.request("/app", { token: jwt })).json();
+        const config = await (await this.request("/app/hook/config", { token: jwt })).json();
         const missing = ["push", "pull_request", "issues", "workflow_run"].filter(e => !app.events.includes(e));
         if (missing.length) await this.warn("NH-Dashbot missing subscriptions — " + missing.join(", "));
         const hooks = await hookMetadata([{ id: app.id, events: app.events, config }]);
@@ -173,29 +176,104 @@ export class AdminMonitor {
     }
   }
 
+  // Sending our token on to the storage host the log redirects to gets the download refused.
+  async jobLog(root, id) {
+    const res = await this.request(root + "/actions/jobs/" + id + "/logs", { redirect: "manual" });
+    if (res.status !== 302) return res.text();
+    const log = await fetch(res.headers.get("location"));
+    if (!log.ok) throw Object.assign(new Error("Job log error"), { status: log.status });
+    return log.text();
+  }
+
+  async ruleSuite(s, root, last) {
+    if (s.private) return;
+    const branch = encodeURIComponent(s.branch);
+    try {
+      const path = root + "/rulesets/rule-suites";
+      const ref = encodeURIComponent("refs/heads/" + s.branch);
+      let match;
+      for (const suite of matchedSuites(s, await this.list(path + "?time_period=day&ref=" + ref))) {
+        const same = suite.after_sha === s.sha ||
+          (await this.get(root + "/git/commits/" + suite.after_sha)).parents.some(p => p.sha === s.head);
+        if (same) { match = suite; break; }
+      }
+      if (match) return match.result === "bypass" ? await this.get(path + "/" + match.id + "?include_metadata=true") : match;
+      if (last || !(await this.get(root + "/rules/branches/" + branch)).length) return;
+    } catch (err) {
+      if (!last && err.status !== 403 && err.status !== 404) throw err;
+      await this.warn("Merge bypass checks in " + s.repo, err.status);
+      return;
+    }
+    throw new Error("No rule result yet");
+  }
+
+  async classicChecks(s, root) {
+    if (s.private) return [];
+    try {
+      const { protection } = await this.get(root + "/branches/" + encodeURIComponent(s.branch));
+      const rule = protection?.required_status_checks;
+      return rule && rule.enforcement_level !== "off" ? rule.contexts ?? [] : [];
+    } catch (err) {
+      if (err.status === 404) return [];
+      throw err;
+    }
+  }
+
+  async approvers(s, root) {
+    const logins = currentApprovals(await this.list(root + "/pulls/" + s.number + "/reviews"), s.author, s.mergedAt);
+    const allowed = await Promise.all(logins.map(async login => {
+      try {
+        const { permission } = await this.get(root + "/collaborators/" + encodeURIComponent(login) + "/permission");
+        return permission === "admin" || permission === "write";
+      } catch (err) {
+        if (err.status === 404) return false;
+        throw err;
+      }
+    }));
+    return logins.filter((_, i) => allowed[i]);
+  }
+
+  async labelResult(check, runs, statuses, root, last) {
+    const run = runs.find(r => r.id === check.id) ??
+      runs.filter(r => r.name === check.name).sort((a, b) => b.id - a.id)[0];
+    const waiting = unfinished(check);
+    const result = run ? run.conclusion : statuses.find(x => x.context === check.name && x.state !== "pending")?.state;
+    if (waiting && !result) {
+      if (!last) throw new Error("Label test still running");
+      return "had not finished at merge, and still has no result";
+    }
+    const when = waiting ? "had not finished at merge, " + (result === "success" ? "passed afterwards" : "then failed") : "failed";
+    if (!run || result !== "failure") return when;
+    try {
+      const reasons = labelReasons(await this.jobLog(root, run.id));
+      return when + ": " + (reasons.join(" ") || "its log gives no label condition");
+    } catch (err) {
+      if (!last && ![403, 404, 410].includes(err.status)) throw err;
+      return when + ", but its log could not be read";
+    }
+  }
+
+  async merge(s, root, last) {
+    s.sha ??= (await this.get(root + "/pulls/" + s.number, MERGE_COMMIT)).merge_commit_sha;
+    const commit = root + "/commits/" + s.head;
+    const [suite, contexts, runs, statuses, approvers] = await Promise.all([
+      this.ruleSuite(s, root, last), this.classicChecks(s, root),
+      this.list(commit + "/check-runs?filter=all", "check_runs"), this.list(commit + "/statuses"), this.approvers(s, root),
+    ]);
+    const result = bypassed(suite, contexts, checksAt(runs, statuses, s.mergedAt));
+    const check = result.required.find(c => isLabelTest(c.name));
+    const label = check && await this.labelResult(check, runs, statuses, root, last);
+    return sendAlerts(this.env, mergeAlerts(s, { ...result, approvers, label }));
+  }
+
   async process(s, last) {
     const root = "/repos/" + this.org + "/" + s.repo;
     const send = a => sendAlerts(this.env, [{ ...s, ...a }]);
     if (s.kind === "protection") return checkBranches(this, { name: s.repo, private: s.private });
     if (s.kind === "team_request") return send({ event: "team_request", headline: "Review team membership requested", lines: [s.teams] });
-    if (s.kind === "admin_review") return sendAlerts(this.env, prAlerts(s));
+    if (s.kind === "admin_review") return sendAlerts(this.env, [reviewAlert(s)]);
     const associated = () => this.read(keyOf("merge", s.repo, s.branch, s.sha));
-    if (s.kind === "merge") {
-      let suite;
-      try {
-        const path = root + "/rulesets/rule-suites";
-        const query = "?time_period=day&rule_suite_result=bypass&ref=" + encodeURIComponent("refs/heads/" + s.branch);
-        const match = matchedSuite(s, await this.list(path + query));
-        if (match) {
-          suite = match;
-          suite = await this.get(path + "/" + match.id);
-        }
-      } catch (err) {
-        if (!last && err.status !== 403 && err.status !== 404) throw err;
-        await this.warn("Merge bypass checks in " + s.repo, err.status);
-      }
-      return sendAlerts(this.env, prAlerts(s, suite));
-    }
+    if (s.kind === "merge") return this.merge(s, root, last);
     if (s.kind === "direct" && associated()) return;
     const stateKey = keyOf("workflow", s.repo, s.branch, s.workflow);
     const transition = s.kind === "build" ? buildTransition(this.read(stateKey), s) : null;

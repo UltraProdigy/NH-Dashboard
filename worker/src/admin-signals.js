@@ -1,4 +1,5 @@
 import { requestKind } from "./dev-requests/worker/dev-request-teams.mjs";
+import { listChecks } from "./merge-checks.js";
 
 // Keep only the fields needed for correlation. Never persist raw webhook bodies here.
 export function signalOf(event, p, env) {
@@ -17,7 +18,7 @@ export function signalOf(event, p, env) {
     if (p.action !== "closed" || !pr.merged) return null;
     const who = pr.merged_by ?? p.sender;
     return { ...info, kind: "merge", sender: who?.login, bot: who?.type === "Bot",
-      self: Boolean(who?.id && who.id === pr.user?.id), sha: pr.merge_commit_sha,
+      self: Boolean(who?.id && who.id === pr.user?.id), sha: pr.merge_commit_sha, head: pr.head?.sha, mergedAt: pr.merged_at,
       branch: pr.base?.ref, labels: (pr.labels ?? []).map(l => l.name) };
   }
   if (event === "push" && p.ref?.startsWith("refs/heads/") && !p.deleted && !p.created) {
@@ -44,32 +45,40 @@ export function signalOf(event, p, env) {
   return null;
 }
 
-export function prAlerts(s, suite) {
-  const events = [];
-  if (s.kind === "admin_review") events.push("admin_review");
-  else {
-    if (s.private) events.push("private_merge");
-    if (s.self) events.push("self_merge");
-    if (suite) events.push("bypass_merge");
-    if (suite && s.self) events.push("self_bypass");
-  }
-  if (!events.length) return [];
-  const headline = s.kind === "admin_review" ? "Admin review requested"
-    : suite ? (s.self ? "Self-merge with bypass" : "Merge with bypass")
-    : s.self ? "Self-merge" : "Private PR merged";
-  const lines = [s.title, "Author — " + s.author];
-  if (s.kind === "merge") {
-    lines.push("Merged by — " + s.sender, "Branch — " + s.branch, "Labels — " + (s.labels.join(", ") || "None"));
-    if (suite) {
-      const rules = (suite.rule_evaluations ?? []).filter(r => r.enforcement !== "evaluate" && ["fail", "bypass"].includes(r.result));
-      lines.push("Bypassed — " + (rules.map(r => r.details || r.rule_type).join(", ") || "GitHub confirmed a bypass"));
-    }
-  }
-  return [{ ...s, event: events[0], events, headline: headline + " · #" + s.number, lines, danger: Boolean(suite) }];
+export function reviewAlert(s) {
+  return { ...s, event: "admin_review", headline: "Admin review requested · #" + s.number, lines: [s.title, "Author — " + s.author] };
 }
 
-export function matchedSuite(s, list) {
-  return list.find(x => x.result === "bypass" && x.after_sha === s.sha && x.ref === "refs/heads/" + s.branch);
+export function mergeAlerts(s, { required, optional, review, other, approvers, label }) {
+  const events = [];
+  if (s.private) events.push("private_merge");
+  if (required.length) {
+    events.push("bypass_merge");
+    if (s.self) events.push("self_bypass");
+  } else if (s.self && (review || (!approvers.length && !s.bot))) events.push("self_merge");
+  else if (review) events.push("review_bypass");
+  if (!events.length) return [];
+  const only = events.at(-1);
+  const headline = label ? "Merged past the label test" : required.length ? "Merged past required checks"
+    : only === "self_merge" ? "Self-merge without approval" : only === "review_bypass" ? "Merged past a required review" : "Private PR merged";
+  const lines = [s.title, "Author — " + s.author, "Merged by — " + s.sender, "Branch — " + s.branch,
+    "Labels — " + (s.labels.join(", ") || "None")];
+  if (label) lines.push("Label test — " + label);
+  if (required.length) lines.push("Required checks bypassed — " + listChecks(required));
+  if (optional.length) lines.push("Other checks not passing — " + listChecks(optional));
+  lines.push("Approved by — " + (approvers.join(", ") || "Nobody with write access"));
+  if (review) lines.push("Review bypassed — " + review);
+  if (other.length) lines.push("Also bypassed — " + other.join(", "));
+  return [{ ...s, event: events[0], events, headline: headline + " · #" + s.number, lines, danger: only !== "private_merge" }];
+}
+
+// GitHub can record a merge under the PR's temporary merge commit instead of the final one,
+// so suites from the same person and minute are kept for a closer look.
+export function matchedSuites(s, list) {
+  const onBranch = list.filter(x => x.ref === "refs/heads/" + s.branch);
+  const exact = onBranch.filter(x => x.after_sha === s.sha);
+  return exact.length ? exact : onBranch.filter(x => x.actor_name === s.sender &&
+    Math.abs(Date.parse(x.pushed_at) - Date.parse(s.mergedAt)) <= 60000);
 }
 
 export function buildTransition(previous, s) {
