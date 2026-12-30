@@ -316,7 +316,7 @@ export class AdminMonitor {
       if (pulls.some(pr => pr.merged_at && pr.base?.ref === s.branch && pr.merge_commit_sha === s.sha)) return;
     }
     return send({ event: forced ? "protected_force_push" : "direct_push", danger: true,
-      headline: forced ? "Force-push to protected branch" : "Direct push",
+      headline: forced ? "Force-push to protected branch" : "Direct commit to default branch",
       lines: [s.branch, s.before.slice(0, 8) + " → " + s.sha.slice(0, 8), s.count && s.count + " commits"] });
   }
 }

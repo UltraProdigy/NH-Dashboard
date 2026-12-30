@@ -56,7 +56,7 @@ export const WEBHOOK_EVENTS = [
 ];
 
 export const DETECTED = [
-  ["direct_push", "Direct pushes to default or protected branches", []],
+  ["direct_push", "Direct commits to the default branch", []],
   ["protected_force_push", "Force pushes to other protected branches", []],
   ["private_merge", "Private repository merges", []],
   ["self_merge", "Self-merges without a valid approval", []],

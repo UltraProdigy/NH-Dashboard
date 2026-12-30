@@ -26,6 +26,7 @@ export function signalOf(event, p, env) {
     const primary = branch === r.default_branch;
     // The existing admin org hook already handles default branch force pushes.
     if (primary && p.forced) return null;
+    if (!p.forced && (!primary || base.bot)) return null;
     return { ...base, kind: p.forced ? "forced" : "direct", branch, primary,
       sha: p.after, before: p.before, url: p.compare, count: p.size ?? p.commits?.length };
   }

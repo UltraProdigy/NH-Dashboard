@@ -3877,9 +3877,13 @@ their mentions in a single message. Disable all matching rules to silence it.
   org hook's `push` subscription for default branch force pushes. App
   subscriptions to `branch_protection_rule`, `branch_protection_configuration`
   and `repository_ruleset` accelerate protection checks for affected repos.
-- The monitor checks direct pushes to default and protected branches. It gives
-  merge events 20 seconds to arrive, then checks the head commit against
-  merged PRs for the same branch. The alert covers the push as a whole.
+- Direct commits to a repo's default branch alert, whatever it's called. The
+  monitor gives the merge event 20 seconds to arrive, then checks the pushed
+  commit against merged PRs for the branch, so a merge is never reported as
+  one. Pushes by GitHub Apps and Actions bots are left out. Automation that
+  pushes with a user's token looks like that user, so it does alert; the
+  sender list can silence it. Force pushes to the default branch come from
+  the admin org hook, and other protected branches have their own switch.
 - Review alerts match the configured admin team slug or a review team form
   opened in Dev-Requests. Native requests to join a team are outside this feed.
 - A completed push workflow that fails on a protected branch triggers a

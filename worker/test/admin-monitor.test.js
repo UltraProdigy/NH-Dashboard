@@ -177,17 +177,18 @@ test("the job log follows GitHub's redirect without the token", async t => {
 test("direct pushes exclude tags, creation, deletion, ordinary branches and merged commits", async () => {
   const { monitor, env, jobs } = setup();
   const signal = extra => signalOf("push", { ...push, ...extra }, env);
-  for (const extra of [{ ref: "refs/tags/v1" }, { created: true }, { deleted: true }, { forced: true }]) assert.equal(signal(extra), null);
+  for (const extra of [{ ref: "refs/tags/v1" }, { created: true }, { deleted: true }, { forced: true },
+    { ref: "refs/heads/dev" }, { sender: { login: "x[bot]", type: "Bot" } }]) assert.equal(signal(extra), null);
   monitor.list = async () => [{ base: { ref: "master" }, merged_at: "now", merge_commit_sha: "abc" }];
   await monitor.process(signal({}));
   monitor.list = async () => [];
   await monitor.process(signal({}));
   let protectedBranch = false;
   monitor.get = async () => ({ protected: protectedBranch, name: "dev" });
-  for (const forced of [false, true]) await monitor.process(signal({ ref: "refs/heads/dev", forced }));
+  await monitor.process(signal({ ref: "refs/heads/dev", forced: true }));
   protectedBranch = true;
-  for (const forced of [false, true]) await monitor.process(signal({ ref: "refs/heads/dev", forced }));
-  assert.deepEqual(jobs().map(j => j.event), ["direct_push", "direct_push", "protected_force_push"]);
+  await monitor.process(signal({ ref: "refs/heads/dev", forced: true }));
+  assert.deepEqual(jobs().map(j => j.event), ["direct_push", "protected_force_push"]);
 });
 
 test("only push failures on protected branches, then one recovery, with run attempts ordered", async () => {
