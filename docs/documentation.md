@@ -325,8 +325,9 @@ rather than its slug:
 ```
 
 A person is admin when one of their teams belongs to the GTNewHorizons org
-(matched through `org_id`) and its name, slugified, is `admin`. An `Admin`
-team in some other org doesn't count, and a failed lookup falls back to
+(matched through `org_id`) and its name is exactly `admin`, in any case. A
+lookalike such as `admin_` or `Admin!` doesn't count. If the real team is ever
+renamed, change `ADMIN_TEAM` too or nobody is an admin. An `Admin` team in some other org doesn't count, and a failed lookup falls back to
 member. `groups` in the `GTNewHorizons:admin` form is also accepted, in case
 the identity provider ever changes. The answer is cached per person for five
 minutes. `GITHUB_ORG` and `ADMIN_TEAM` in `wrangler.app.toml` name the org and

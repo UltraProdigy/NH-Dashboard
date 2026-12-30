@@ -20,8 +20,6 @@ export function resetRoles() {
 }
 
 const lower = (v) => (typeof v === "string" ? v.trim().toLowerCase() : null);
-const slug = (v) =>
-  typeof v === "string" ? v.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") : null;
 
 const githubTeams = (identity) => {
   const orgs = new Map(
@@ -48,7 +46,7 @@ export function groupNames(identity) {
 export function isAdminTeam(identity, org, team) {
   const o = lower(org);
   const t = lower(team);
-  if (githubTeams(identity).some((g) => lower(g.org) === o && slug(g.team) === slug(team))) return true;
+  if (githubTeams(identity).some((g) => lower(g.org) === o && g.team.toLowerCase() === t)) return true;
   const groups = Array.isArray(identity?.groups) ? identity.groups : [];
   return groups.some((g) => {
     if (typeof g === "string") {

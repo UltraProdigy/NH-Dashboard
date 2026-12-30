@@ -148,6 +148,10 @@ console.log("\nroles\n");
   const o = await call("/api/whoami", { sub: "other-admin" });
   check("whoami does not guess a login from a normal email address", o.body?.login === null);
   check("another org's admin team doesn't count", o.body?.role === "member");
+  const named = (name) => isAdminTeam({ orgs: [GTNH], teams: [{ name, org_id: GTNH.id }] }, "GTNewHorizons", "admin");
+  check("the admin team counts whatever its case", ["Admin", "admin", "ADMIN"].every(named));
+  check("a team whose name only looks like it doesn't",
+    !["admin_", "_Admin", "Admin!", "Admin.", "-admin-", "Admin ", "Administrators", "Developers"].some(named));
   const g = await call("/api/whoami", { sub: "groups-admin" });
   check("an admin reported through groups still counts", g.body?.role === "admin");
   const b = await call("/api/whoami", { sub: "broken" });
