@@ -1,16 +1,11 @@
 /**
- * The dashboard: its pages and its read API, behind Cloudflare Access.
+ * The admin dashboard: its pages and its API, behind Cloudflare Access.
  *
- * Access is turned on for this whole Worker and only lets GTNewHorizons members
- * through. The Worker still verifies the Access token on every /api/ request
- * itself, so a hostname or preview that Access doesn't cover returns nothing.
- * Static files come straight from web/ without running this code, since they
- * hold no data.
- *
- * Members see every page except Admin Resources. The data only those pages use
- * (ADMIN_PANELS), the manual recompute, the Dream Panel verify, the daily
- * release, Releases & Tags, the Updates scan and update PRs, the Dream Panel filters, the GitHub Webhook rules, the Permissions page, Team Management and the Custom Properties page are
- * refused to anyone who isn't on the admin team, whatever the page shows.
+ * Every request, static files included, needs a valid Access token from someone
+ * on the admin team. The Worker checks both itself, so a hostname, preview or
+ * policy that lets anyone else through still gets them nothing. Everyone else
+ * uses the main dashboard (dashboard.js). The admin checks inside `route` stay
+ * as a second line.
  */
 
 import { verifyAccess } from "./access.js";
@@ -129,14 +124,44 @@ async function updatePrs(request, env, url, who, path) {
   return json({ ...(await res.json()), dry, skipped: plan.skipped });
 }
 
+const PAGE_HEADERS = {
+  "content-type": "text/html; charset=utf-8",
+  "cache-control": "private, no-store",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+};
+
+function refuse(url, env, status, error, message) {
+  const main = env.MAIN_URL ?? "https://dashboard.gtnh.app";
+  if (url.pathname.startsWith("/api/")) return json({ error, dashboard: main }, status);
+  return new Response(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NH Dashboard</title>
+<style>
+:root { color-scheme: light dark; }
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 32rem; margin: 20vh auto 0; padding: 0 1.5rem; }
+</style>
+</head>
+<body>
+<h1>Admins only</h1>
+<p>${message}</p>
+<p><a href="${main}">Go to the main dashboard</a></p>
+</body>
+</html>
+`, { status, headers: PAGE_HEADERS });
+}
+
 async function authenticate(request, env, ctx, url, opts) {
   if (env.DEV_ROLE && LOCAL.has(url.hostname)) {
     return { ok: true, identity: { email: "dev@localhost", sub: "dev" }, role: env.DEV_ROLE, groups: [] };
   }
   const auth = await verifyAccess(request, env, opts);
   if (!auth.ok) return auth;
-  const { role, groups, login } = await roleFor(request, env, ctx, auth.identity, opts);
-  return { ...auth, role, groups, login };
+  return { ...auth, ...(await roleFor(request, env, ctx, auth.identity, opts)) };
 }
 
 async function route(request, env, ctx, url, who) {
@@ -377,14 +402,17 @@ async function route(request, env, ctx, url, who) {
 
 export async function handleApp(request, env, ctx, opts) {
   const url = new URL(request.url);
-  if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
-
   const who = await authenticate(request, env, ctx, url, opts);
   if (!who.ok) {
     console.log(JSON.stringify({ at: "app", path: url.pathname, status: who.status, reason: who.reason }));
-    return json({ error: who.status === 401 ? "login required" : "forbidden" }, who.status);
+    return who.status === 401
+      ? refuse(url, env, 401, "login required", "Sign in to open the admin dashboard.")
+      : refuse(url, env, 403, "forbidden", "Your sign-in couldn't be accepted. Reload to try again.");
   }
-  const previewing = isAdmin(who.role) ? previewTier(request) : null;
+  if (who.unknown) return refuse(url, env, 503, "role unavailable", "Your teams couldn't be checked just now. Reload to try again.");
+  if (!isAdmin(who.role)) return refuse(url, env, 403, "admin only", "This site is for the GTNewHorizons admin team.");
+  if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+  const previewing = previewTier(request);
   if (previewing) return answerPreview(request, env, ctx, url, who, previewing);
   return route(request, env, ctx, url, who);
 }

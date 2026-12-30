@@ -8,14 +8,14 @@ Zero dependencies — Node 20.6+ and its built-in `fetch`. There is no install s
 
 **Hosted:** <https://admin.dashboard.gtnh.app> for admins, and
 <https://dashboard.gtnh.app> for everyone else (see **The main dashboard**). The admin one is behind a GitHub
-login: anyone in the GTNewHorizons org can sign in, and members of the `admin`
-team also see the Admin Resources pages (Dream Panel, Releases & Tags, Labels,
-CI Health, Rulesets, GitHub Logs, Permissions). Logins last a month per browser. Every panel refreshes itself from
+login and only opens for members of the `admin` team, who also get the Admin
+Resources pages (Dream Panel, Releases & Tags, Labels, CI Health, Rulesets,
+GitHub Logs, Permissions). Logins last a month per browser. Every panel refreshes itself from
 D1, within seconds, ten minutes or an hour depending on its tier. How the login
 works, and how to set it up again, is under [Login and roles](#login-and-roles).
 
 **Locally:** the page loads everything from the app Worker's API, so it needs
-`wrangler dev` rather than a static server. Put `DEV_ROLE=admin` (or `member`)
+`wrangler dev` rather than a static server. Put `DEV_ROLE=admin`
 in `worker/.dev.vars`, then:
 
 ```bash
@@ -297,9 +297,18 @@ The whole dashboard is behind Cloudflare Access with GitHub as the only login
 method. The setup steps are in the "Cloudflare Login Setup" project doc. In
 short: a Zero Trust team (`nh-dashboard.cloudflareaccess.com`), a GitHub OAuth
 App owned by the org, Access turned on for all of `nh-dashboard-app`'s traffic,
-and one policy allowing GitHub organization `GTNewHorizons`.
+and one policy, "GitHub Login", which should allow only the `Admin` team of
+GitHub organization `GTNewHorizons`.
 
-**The Worker checks the login itself.** Access sits in front, but every `/api/`
+**Admins only.** The Worker refuses everyone who isn't on the admin team, for
+pages and static files as well as `/api/`, whatever the Access policy says. A
+page request gets a short 403 page linking to `MAIN_URL` (`dashboard.gtnh.app`),
+and an API request a 403 with `{ error, dashboard }`. If the person's teams
+can't be read, it's a 503 asking them to reload. Webhooks, the cron and the
+other Workers don't go through this check: they use the webhook Worker or the
+Durable Objects directly.
+
+**The Worker checks the login itself.** Access sits in front, but every
 request also goes through `access.js`, which verifies the
 `Cf-Access-Jwt-Assertion` token: RS256 signature against the team's published
 keys, audience (`ACCESS_AUD`), issuer (`ACCESS_TEAM_DOMAIN`), expiry and
@@ -307,13 +316,12 @@ not-before, with a minute of leeway. Without `ACCESS_AUD` set, every request is
 refused. No token is a 401, a bad one a 403. No `/api/` response carries a CORS
 header, and all are `private, no-store`.
 
-Static files (`web/`) are served without running the Worker
-(`run_worker_first = ["/api/*"]`). They're the same files that are public in
-this repo and hold no data. Deep links get `404.html`, which hands the route
+Static files (`web/`) go through the Worker too (`run_worker_first = true`), so
+they get the same checks. Deep links get `404.html`, which hands the route
 back to the app (`not_found_handling = "404-page"`).
 
-**Roles.** Access only lets org members in, so everyone who reaches the Worker
-is at least a member. `roles.js` asks Access for the person's identity
+**Roles.** Anyone who isn't an admin is a member here, and members are refused.
+`roles.js` asks Access for the person's identity
 (`ctx.access.getIdentity()`, or the team's `get-identity` endpoint). For a
 GitHub login that identity has no `groups`. It lists `orgs` as `{ id, name }`
 and `teams` as `{ name, org_id }`, using the team's display name (`Admin`)
@@ -327,8 +335,8 @@ rather than its slug:
 A person is admin when one of their teams belongs to the GTNewHorizons org
 (matched through `org_id`) and its name is exactly `admin`, in any case. A
 lookalike such as `admin_` or `Admin!` doesn't count. If the real team is ever
-renamed, change `ADMIN_TEAM` too or nobody is an admin. An `Admin` team in some other org doesn't count, and a failed lookup falls back to
-member. `groups` in the `GTNewHorizons:admin` form is also accepted, in case
+renamed, change `ADMIN_TEAM` too or nobody is an admin. An `Admin` team in some other org doesn't count, and a failed lookup lets
+nobody in. `groups` in the `GTNewHorizons:admin` form is also accepted, in case
 the identity provider ever changes. The answer is cached per person for five
 minutes. `GITHUB_ORG` and `ADMIN_TEAM` in `wrangler.app.toml` name the org and
 team.
@@ -341,21 +349,13 @@ session in Zero Trust → **Users** and have them reload.
 listing teams as `GTNewHorizons:Admin`. To see the raw identity, open
 `/cdn-cgi/access/get-identity` on the dashboard's address while signed in.
 
-What each role gets:
+Changes, such as `POST /api/recompute` and `POST /api/verify`, also have to come
+from the dashboard's own origin.
 
-| | Member | Admin |
-|---|---|---|
-| Pages | All except Admin Resources | All |
-| Panels | All except `ADMIN_PANELS` | All |
-| `POST /api/recompute` | No | Yes (same origin only) |
-| `POST /api/verify` | No | Yes (same origin only) |
-
-`ADMIN_PANELS` in `web/js/roles.js` is the one list both sides read: the
-Worker refuses those panels to members, and the page leaves them out of the
-poll. They're the two only the Dream Panel uses (`approvedUnmerged`,
+`ADMIN_PANELS` in `web/js/roles.js` lists the panels the main dashboard never
+serves, and the page leaves them out of the poll there. They're the two only the Dream Panel uses (`approvedUnmerged`,
 `changesRequested`) and the Labels page's two (`labelSync`,
-`labelUsage`). `needsRelease` and `byLabel` also feed
-member pages, so they stay open to everyone. Hiding a page in the sidebar is
+`labelUsage`). Hiding a page in the sidebar is
 only for display. What actually protects a panel is the Worker refusing it.
 
 **Routes**, all `GET` except the recompute:
@@ -678,8 +678,8 @@ migration `016-dashboard-login.sql` first.
 **Which panels a tier reads.** `panelsFor(tier, { scoped })` in
 `web/js/roles.js`. On this Worker (`scoped`) every tier reads only
 `VERSIONED_PANELS`, the live panels the recompute also writes per access set.
-`panelsFor("member")` without `scoped` is a member on the admin Worker and keeps
-every non-admin panel. An unknown tier gets the scoped list.
+`panelsFor("member")` without `scoped` would keep every non-admin panel, but no
+site serves that since the admin Worker refuses members. An unknown tier gets the scoped list.
 
 **The sidebar.** `restrictTo(tier, keep)` in `pages.js` drops the sections a
 tier can't open and every card whose `reads` names a panel it can't read. For
@@ -1660,8 +1660,7 @@ including dry runs, retries and cancelling.
 Under Admin Resources, after the Dream Panel. Makes releases on any set of repos
 on demand, and deletes releases and tags in bulk. The Dream Panel's **Release
 all** dialog stays as the quick version for the Needs a release card, and uses
-the same routes. Admin-only: missing from the sidebar for members, and every
-`/api/releases/` route refuses them.
+the same routes. Admin-only, like the rest of the admin site.
 
 The page is two cards: **Repos**, to choose what to act on, and a second card
 that either makes releases or deletes them. The **Snapshots** button on the

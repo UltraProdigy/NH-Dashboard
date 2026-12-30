@@ -12,7 +12,7 @@ database_id = "ed20adc3-f434-4f0a-8832-80862af30201"
 directory = "../web"
 binding = "ASSETS"
 not_found_handling = "404-page"
-run_worker_first = ["/api/*"]
+run_worker_first = true
 
 [observability]
 enabled = true
@@ -84,6 +84,8 @@ GH_APP_ID = "4745300"
 # Org-Manager. Public, like GH_APP_ID.
 ORG_MANAGER_APP_ID = "5299242"
 ADMIN_TEAM = "admin"
+# Where anyone who isn't an admin is sent.
+MAIN_URL = "https://dashboard.gtnh.app"
 # Team Management's Developers ⇄ Hiatus panels, by team slug.
 DEVELOPERS_TEAM = "developers"
 HIATUS_TEAM = "developers-on-hiatus"

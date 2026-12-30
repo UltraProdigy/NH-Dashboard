@@ -28,7 +28,7 @@ export const isAdmin = (role) => role === "admin";
 
 /**
  * `scoped` is the main Worker, whose rows follow GitHub access. The public tier
- * is always scoped; `member` without it is a member on the admin Worker.
+ * is always scoped.
  */
 export function panelsFor(tier, { scoped = false } = {}) {
   if (isAdmin(tier) && !scoped) return LIVE_PANELS;

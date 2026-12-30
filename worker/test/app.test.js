@@ -1,6 +1,7 @@
 /**
  * The app Worker must refuse every /api/ request without a valid Access token,
- * give admins and members the right data, and never answer with CORS headers.
+ * refuse everyone who isn't an admin, pages included, and never answer with CORS
+ * headers.
  *
  *   node --experimental-sqlite worker/test/app.test.js
  *
@@ -70,6 +71,7 @@ const IDENTITIES = {
     teams: [{ name: "Admin", org_id: GTNH.id }, { name: "Developers", org_id: GTNH.id }, { name: "Triage team", org_id: GTNH.id }],
   },
   "member-user": { idp: { type: "github" }, email: "123+member-user@users.noreply.github.com", orgs: [GTNH], teams: [{ name: "Developers", org_id: GTNH.id }] },
+  "noreply-admin": { idp: { type: "github" }, email: "123+noreply-admin@users.noreply.github.com", orgs: [GTNH], teams: [{ name: "Admin", org_id: GTNH.id }] },
   "other-admin": { idp: { type: "github" }, orgs: [GTNH, OTHER], teams: [{ name: "Admin", org_id: OTHER.id }] },
   "groups-admin": { groups: [{ name: "GTNewHorizons:admin" }] },
 };
@@ -128,10 +130,25 @@ for (const path of ["/api/whoami", "/api/dashboard", "/api/version", "/api/panel
 
 console.log("\nstatic files\n");
 {
-  const r = await call("/");
-  check("pages come from the assets, not the API", r.text === "asset" && assetHits.includes("/"));
-  const r2 = await call("/repo-drilldown/GT5-Unofficial");
+  const r = await call("/", { sub: "admin-user" });
+  check("an admin's pages come from the assets", r.text === "asset" && assetHits.includes("/"));
+  const r2 = await call("/repo-drilldown/GT5-Unofficial", { sub: "admin-user" });
   check("deep links go to the assets too", r2.text === "asset");
+
+  assetHits.length = 0;
+  const files = ["/", "/index.html", "/js/main.js", "/styles/tokens.css", "/manifest.webmanifest", "/permissions", "/API/whoami", "//api/whoami"];
+  for (const path of files) {
+    const none = await call(path);
+    check(`${path} without a token is a 401`, none.status === 401 && none.text !== "asset", none.status);
+    const m = await call(path, { sub: "member-user" });
+    check(`${path} is refused to a member, with a link to the main dashboard`,
+      m.status === 403 && m.text.includes('href="https://dashboard.gtnh.app"') && m.headers.get("cache-control") === "private, no-store", m.status);
+  }
+  const b = await call("/", { sub: "broken" });
+  check("a failed identity lookup asks for a reload rather than opening the page", b.status === 503 && /Reload/.test(b.text), b.status);
+  check("none of them reached the assets", assetHits.length === 0, assetHits.join(","));
+  check("the config runs the Worker before every static file",
+    /^run_worker_first = true$/m.test(readFileSync(new URL("../wrangler.app.toml", import.meta.url), "utf8")));
 }
 
 console.log("\nroles\n");
@@ -143,19 +160,20 @@ console.log("\nroles\n");
   check("whoami shows the teams Access reported", a.body?.groups?.includes("GTNewHorizons:Admin"), JSON.stringify(a.body?.groups));
   check("whoami carries no CORS header and isn't cached", noCors(a) && a.headers.get("cache-control") === "private, no-store");
   const m = await call("/api/whoami", { sub: "member-user" });
-  check("an org member is a member", m.body?.role === "member", JSON.stringify(m.body));
-  check("whoami reads a GitHub noreply address when no explicit login is available", m.body?.login === "member-user");
+  check("an org member who isn't an admin is refused", m.status === 403 && m.body?.error === "admin only" && m.body.dashboard === "https://dashboard.gtnh.app", JSON.stringify(m.body));
+  const n = await call("/api/whoami", { sub: "noreply-admin" });
+  check("whoami reads a GitHub noreply address when no explicit login is available", n.body?.login === "noreply-admin");
   const o = await call("/api/whoami", { sub: "other-admin" });
-  check("whoami does not guess a login from a normal email address", o.body?.login === null);
-  check("another org's admin team doesn't count", o.body?.role === "member");
+  check("another org's admin team doesn't count", o.status === 403, o.status);
   const named = (name) => isAdminTeam({ orgs: [GTNH], teams: [{ name, org_id: GTNH.id }] }, "GTNewHorizons", "admin");
   check("the admin team counts whatever its case", ["Admin", "admin", "ADMIN"].every(named));
   check("a team whose name only looks like it doesn't",
     !["admin_", "_Admin", "Admin!", "Admin.", "-admin-", "Admin ", "Administrators", "Developers"].some(named));
   const g = await call("/api/whoami", { sub: "groups-admin" });
   check("an admin reported through groups still counts", g.body?.role === "admin");
+  check("whoami does not guess a login from a normal email address", g.body?.login === null);
   const b = await call("/api/whoami", { sub: "broken" });
-  check("a failed identity lookup falls back to member", b.status === 200 && b.body?.role === "member");
+  check("a failed identity lookup is refused", b.status === 503 && b.body?.role === undefined, b.status);
 
   const before = identityFetches;
   for (let i = 0; i < 3; i++) await call("/api/version", { sub: "admin-user" });
@@ -170,8 +188,11 @@ for (const name of ADMIN_PANELS) {
   check(`an admin gets ${name}`, a.status === 200 && a.body?.panel === name, a.status);
 }
 {
-  const m = await call("/api/panel/needsRelease", { sub: "member-user" });
-  check("a member still gets the panels member pages use", m.status === 200);
+  for (const path of ["/api/version", "/api/dashboard", "/api/panel/needsRelease", "/api/panel/analytics", "/api/search?q=x", "/api/search/facets",
+    "/api/contributor/x", "/api/repo/x", "/api/nothing"]) {
+    const m = await call(path, { sub: "member-user" });
+    check(`a member is refused ${path}`, m.status === 403 && m.body?.error === "admin only", m.status);
+  }
   const r = await call("/api/recompute", { sub: "member-user", method: "POST", headers: { origin: "https://nh-dashboard-app.gtnh.workers.dev" } });
   check("a member can't trigger a recompute", r.status === 403, r.status);
   const r2 = await call("/api/recompute", { sub: "admin-user", method: "POST", headers: { origin: "https://evil.example" } });
@@ -226,7 +247,7 @@ for (const name of ADMIN_PANELS) {
     check("each tick is added to the shared list", c2.status === 200 && c2.body.filters.needsRelease.repos.join() === "TaskNH,BugTorch", JSON.stringify(c2.body));
     const seen = await filters({ sub: "admin-user" });
     check("and every admin reads the same list", seen.body.filters.needsRelease.repos.join() === "TaskNH,BugTorch");
-    const v = await call("/api/version", { sub: "member-user" });
+    const v = await call("/api/version", { sub: "admin-user" });
     check("the version endpoint carries the filters' stamp so open pages reload", v.body.filtersAt === c2.body.stamp, JSON.stringify(v.body));
     await change({ panel: "needsRelease", kind: "repos", name: "TaskNH", on: false });
     check("unticking removes just that one", (await filters()).body.filters.needsRelease.repos.join() === "BugTorch");
@@ -392,7 +413,7 @@ console.log("\nTeam Management\n");
   check("an exclusion from another origin is refused", (await ex({ panel: "inactive", login: "alice", on: true }, { headers: { origin: "https://evil.example" } })).status === 403);
   const added = await ex({ panel: "inactive", login: "alice", on: true, note: "on leave" });
   check("an exclusion is credited to the admin's GitHub login", added.status === 200 && added.body.exclusions.inactive.alice.by === "UltraProdigy", JSON.stringify(added.body));
-  const v = await call("/api/version", { sub: "member-user" });
+  const v = await call("/api/version", { sub: "admin-user" });
   check("the version endpoint carries the exclusions' stamp", v.body.teamExclusionsAt === added.body.stamp);
   check("other team routes are a 404", (await call("/api/teams/other", { sub: "admin-user", env })).status === 404);
   check("the exclusions are POST only", (await call("/api/teams/exclusions", { sub: "admin-user", env })).status === 405);
@@ -494,18 +515,16 @@ console.log("\ndashboard\n");
   check("the drilldown entry is there for the lazy fetch", a.body?.panels?.drilldown?.ok === true);
 
   const m = await call("/api/dashboard", { sub: "member-user" });
-  const mNames = Object.keys(m.body?.panels ?? {});
-  check("the member dashboard leaves out admin-only panels", ADMIN_PANELS.every((n) => !mNames.includes(n)), mNames.join(","));
-  check("and keeps the rest", mNames.includes("analytics") && mNames.includes("byLabel"));
-  check("admin-only panel data appears nowhere in a member's dashboard",
-    ADMIN_PANELS.every((n) => !m.text.includes(`"panel":"${n}"`)));
+  check("a member gets no panels at all", m.status === 403 && m.body?.panels === undefined, m.status);
 }
 
 console.log("\nlocal development\n");
 {
-  const env = { ...ENV, DEV_ROLE: "member" };
+  const env = { ...ENV, DEV_ROLE: "admin" };
   const r = await call("/api/whoami", { env, host: "localhost:8787" });
-  check("DEV_ROLE works on localhost", r.status === 200 && r.body?.role === "member");
+  check("DEV_ROLE works on localhost", r.status === 200 && r.body?.role === "admin");
+  const m = await call("/", { env: { ...ENV, DEV_ROLE: "member" }, host: "localhost:8787" });
+  check("a local member is refused like a real one", m.status === 403, m.status);
   const r2 = await call("/api/whoami", { env });
   check("DEV_ROLE is ignored anywhere else", r2.status === 401, r2.status);
 }
@@ -571,7 +590,6 @@ console.log("\nviewing as another tier\n");
 
   const plain = await call("/api/whoami", { sub: "admin-user" });
   check("an admin is told they can switch", plain.body?.viewingAs?.tier === "admin" && plain.body.role === "admin");
-  check("a member isn't", (await call("/api/whoami", { sub: "member-user" })).body?.viewingAs === undefined);
 
   const w = await call("/api/whoami", { sub: "admin-user", headers: as("developer") });
   check("viewing as a developer answers as the main dashboard would", w.body?.role === "developer" && w.body.scoped === true && w.body.signedIn === true);
@@ -592,7 +610,7 @@ console.log("\nviewing as another tier\n");
   check("viewing as a member uses the members' set", mem.body?.view === "public");
 
   const ignored = await call("/api/whoami", { sub: "member-user", headers: as("public") });
-  check("a member's cookie is ignored", ignored.body?.role === "member" && ignored.body.viewingAs === undefined);
+  check("the cookie doesn't get a member in", ignored.status === 403, ignored.status);
   const odd = await call("/api/whoami", { sub: "admin-user", headers: as("admin-plus") });
   check("an unknown tier is ignored", odd.body?.role === "admin" && odd.body.viewingAs?.tier === "admin");
 }

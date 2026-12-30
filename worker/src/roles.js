@@ -1,9 +1,9 @@
 /**
  * Admin or member, from the GitHub teams Access reports for the person.
  *
- * Access only lets GTNewHorizons members in, so everyone who reaches this is at
- * least a member. Admin needs positive evidence of the org's admin team; any
- * doubt, including a failed lookup, falls back to member.
+ * Only admins may use the admin Worker, and admin needs positive evidence of the
+ * org's admin team. Any doubt is a member, who is refused. A failed lookup is a
+ * member marked `unknown`, so an admin is told to reload rather than turned away.
  *
  * For a GitHub login the identity carries `orgs` ([{ id, name }]) and `teams`
  * ([{ name, org_id }]), with the team's display name rather than its slug.
@@ -94,7 +94,7 @@ export async function roleFor(request, env, ctx, identity, { fetchImpl = fetch, 
     full = await identityOf(request, env, ctx, fetchImpl);
   } catch (err) {
     console.log(JSON.stringify({ at: "roles", error: String(err) }));
-    return { role: "member", groups: [], login: githubLogin(null, identity) };
+    return { role: "member", unknown: true, groups: [], login: githubLogin(null, identity) };
   }
 
   const org = env.GITHUB_ORG ?? "GTNewHorizons";
