@@ -156,6 +156,16 @@ test("checks and approvals are read as they stood at the merge", () => {
   assert.deepEqual(labelReasons("nothing here"), []);
 });
 
+test("the direct commit check asks for the API version that still returns merge commits", async t => {
+  const { monitor, env, jobs } = setup();
+  const request = monitor.request.bind(monitor);
+  monitor.request = (path, options) => request(path, { ...options, token: "x" });
+  t.mock.method(globalThis, "fetch", async (url, { headers }) => Response.json([{ base: { ref: "master" }, merged_at: "now",
+    ...(headers["X-GitHub-Api-Version"] === "2022-11-28" && { merge_commit_sha: "abc" }) }]));
+  await monitor.process(signalOf("push", push, env));
+  assert.deepEqual(jobs(), []);
+});
+
 test("the job log follows GitHub's redirect without the token", async t => {
   const { monitor } = setup();
   monitor.request = async () => new Response(null, { status: 302, headers: { location: "https://logs.example/x" } });

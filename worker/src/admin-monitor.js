@@ -312,7 +312,7 @@ export class AdminMonitor {
     }
     const forced = s.kind === "forced";
     if (!forced) {
-      const pulls = await this.list(root + "/commits/" + s.sha + "/pulls");
+      const pulls = await this.list(root + "/commits/" + s.sha + "/pulls", null, MERGE_COMMIT);
       if (pulls.some(pr => pr.merged_at && pr.base?.ref === s.branch && pr.merge_commit_sha === s.sha)) return;
     }
     return send({ event: forced ? "protected_force_push" : "direct_push", danger: true,
