@@ -247,7 +247,7 @@ test("repository baseline, metadata-only updates, independent failed reads and m
   assert.ok(!JSON.stringify(jobs()).includes("credential"));
 });
 
-test("webhook reads don't use up the request reserve", async t => {
+test("webhook reads don't use up the request reserve, and a real shortage says so", async t => {
   const { monitor, jobs } = setup();
   const send = monitor.request;
   monitor.request = (path, options) => send.call(monitor, path, { ...options, token: "test" });
@@ -273,7 +273,9 @@ test("webhook reads don't use up the request reserve", async t => {
   assert.equal(monitor.remaining, left.core);
   left.core = 500;
   await scanRepo(monitor, repository);
-  assert.equal(jobs().length, 4);
+  const cards = jobs().map(j => j.message.embeds[0].description);
+  assert.equal(cards.length, 4);
+  assert.ok(cards.every(c => c.includes("Fewer than 500 GitHub API requests left")));
 });
 
 test("org changes, app permissions, resource access and invitation classification", async () => {

@@ -3909,7 +3909,8 @@ their mentions in a single message. Disable all matching rules to silence it.
   and organization administration, members, webhooks, Actions policy settings,
   secrets and variables. Endpoint availability also depends on the plan and
   GitHub's token restrictions. The monitor reports missing subscriptions,
-  inaccessible checks and lost repositories. Repeated identical errors are
+  inaccessible checks and lost repositories. A failed check's card gives GitHub's
+  HTTP status, or the error itself if GitHub didn't refuse. Repeated errors are
   suppressed for a day. After the first check, the relay flags 15 minutes
   without a completed tick. Check **Relay** for the last check time.
 - Deploy the relay first, then the webhook Worker and app Worker. The webhook

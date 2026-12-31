@@ -66,27 +66,27 @@ export class AdminMonitor {
     return new Response(null, { status: 204 });
   }
 
-  async warn(scope, status) {
+  async warn(scope, status, reason) {
     // Collapse repeated permission failures across hundreds of repositories.
     const key = keyOf("warning", scope, status);
     if (this.read(key) > Date.now()) return;
     await sendAlerts(this.env, [{ event: "monitor_failure", headline: "Monitoring incomplete", danger: true,
-      lines: [scope, status ? "GitHub HTTP " + status : "Check the dashboard worker and its GitHub App permissions."] }]);
+      lines: [scope, status ? "GitHub HTTP " + status : reason?.slice(0, 200) || "Check the dashboard worker and its GitHub App permissions."] }]);
     this.write(key, Date.now() + 86400000, Date.now() + 86400000);
   }
 
   async check(scope, fn) {
     try { return await fn(); }
     catch (err) {
-      console.error("Admin monitor", scope, err.status ?? "check failed");
-      await this.warn(scope, err.status);
+      console.error("Admin monitor", scope, err.status ?? err.message);
+      await this.warn(scope, err.status, err.message);
     }
   }
 
   async request(path, { token, redirect = "follow", version = "2026-03-10" } = {}) {
     const url = new URL(path, "https://api.github.com");
     if (url.origin !== "https://api.github.com") throw new Error("Invalid pagination origin");
-    if (this.remaining < 500) throw new Error("API reserve");
+    if (this.remaining < 500) throw new Error("Fewer than 500 GitHub API requests left this hour.");
     const res = await fetch(url, { redirect, headers: {
       Authorization: "Bearer " + (token ?? await installationToken(this.env)), "User-Agent": "nh-dashboard",
       Accept: "application/vnd.github+json", "X-GitHub-Api-Version": version,
@@ -141,11 +141,11 @@ export class AdminMonitor {
           this.sql.exec("UPDATE signals SET tries = tries + 1, due = ? WHERE id = ?", now + minute, row.id);
           continue;
         }
-        await this.warn(signal.kind + " checks in " + signal.repo, err.status);
+        await this.warn(signal.kind + " checks in " + signal.repo, err.status, err.message);
       }
       this.sql.exec("DELETE FROM signals WHERE id = ?", row.id);
     }
-    if (this.remaining < 500) return this.warn("GitHub API budget");
+    if (this.remaining < 500) return this.warn("GitHub API budget", null, "Fewer than 500 GitHub API requests left this hour.");
     if (now - this.read("orgScan") >= 10 * minute) {
       await this.check("GitHub App repository access", async () => {
         const repos = await this.list("/installation/repositories", "repositories");
@@ -201,7 +201,7 @@ export class AdminMonitor {
       if (last || !(await this.get(root + "/rules/branches/" + branch)).length) return;
     } catch (err) {
       if (!last && err.status !== 403 && err.status !== 404) throw err;
-      await this.warn("Merge bypass checks in " + s.repo, err.status);
+      await this.warn("Merge bypass checks in " + s.repo, err.status, err.message);
       return;
     }
     throw new Error("No rule result yet");
