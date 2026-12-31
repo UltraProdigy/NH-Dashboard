@@ -98,7 +98,7 @@ export async function releaseDaily(env, by, { force = false, dryRun = false, now
   if (!dryRun) {
     try {
       const token = await orgManagerToken(env, now);
-      await rest(`${workflowApi(orgOf(env))}/dispatches`, token, { method: "POST", body: { ref: REF } });
+      await rest(`${workflowApi(orgOf(env))}/dispatches`, token, { method: "POST", body: { ref: REF, inputs: { "dry-run": false } } });
     } catch (err) {
       console.error(JSON.stringify({ at: "daily-release", by, error: String(err) }));
       return { status: 502, body: { error: explain(err) } };

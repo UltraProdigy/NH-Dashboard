@@ -106,9 +106,9 @@ calls = [];
   const out = await releaseDaily(env, "admin@example.com", { now: T0 });
   check("answers 200", out.status, 200);
   check(
-    "reads runs as DashBot, dispatches on master as Org-Manager",
+    "reads runs as DashBot, dispatches a publishing build on master as Org-Manager",
     calls,
-    [`GET ${WF}/runs?per_page=5 ghs_dashbot`, `POST ${WF}/dispatches ghs_org_manager {"ref":"master"}`],
+    [`GET ${WF}/runs?per_page=5 ghs_dashbot`, `POST ${WF}/dispatches ghs_org_manager {"ref":"master","inputs":{"dry-run":false}}`],
   );
   check("logs who pressed it", log(), [{ at: "2026-10-24T12:00:00.000Z", by: "admin@example.com" }]);
 }
@@ -132,6 +132,7 @@ calls = [];
   check("and dispatches nothing", calls.filter((c) => c.startsWith("POST")), []);
   const force = await releaseDaily(env, "admin@example.com", { now: T0 + 5 * 60_000, force: true });
   check("goes ahead when asked to", force.status, 200);
+  check("force only permits queueing another publishing build", calls.filter((c) => c.startsWith("POST")), [`POST ${WF}/dispatches ghs_org_manager {"ref":"master","inputs":{"dry-run":false}}`]);
   check("and the log says it ran alongside #800", log()[0].alongside, 800);
 }
 
