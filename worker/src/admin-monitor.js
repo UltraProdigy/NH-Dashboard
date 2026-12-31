@@ -92,7 +92,7 @@ export class AdminMonitor {
       Accept: "application/vnd.github+json", "X-GitHub-Api-Version": version,
     } });
     const left = res.headers.get("x-ratelimit-remaining");
-    if (left != null) this.remaining = Number(left);
+    if (left != null && res.headers.get("x-ratelimit-resource") === "core") this.remaining = Number(left);
     if (!res.ok && !(redirect === "manual" && res.status === 302)) throw Object.assign(new Error("GitHub API error"), { status: res.status });
     return res;
   }

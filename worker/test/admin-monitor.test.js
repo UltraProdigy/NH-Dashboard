@@ -247,6 +247,35 @@ test("repository baseline, metadata-only updates, independent failed reads and m
   assert.ok(!JSON.stringify(jobs()).includes("credential"));
 });
 
+test("webhook reads don't use up the request reserve", async t => {
+  const { monitor, jobs } = setup();
+  const send = monitor.request;
+  monitor.request = (path, options) => send.call(monitor, path, { ...options, token: "test" });
+  const left = { core: 5000, webhook_deliveries: 500 };
+  const read = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    const path = new URL(url).pathname;
+    read.push(path);
+    const resource = path.endsWith("/hooks") ? "webhook_deliveries" : "core";
+    const headers = { "x-ratelimit-resource": resource, "x-ratelimit-remaining": String(--left[resource]) };
+    const name = path.split("/").pop();
+    const body = ["secrets", "variables", "environments", "installations"].includes(name) ? { [name]: [] }
+      : path.includes("/actions/permissions") ? {} : path === "/orgs/GTNewHorizons" ? { members_can_create_teams: false } : [];
+    return Response.json(body, { headers });
+  });
+  await scanOrg(monitor);
+  await scanRepo(monitor, repository);
+  assert.deepEqual(jobs(), []);
+  for (const path of ["/orgs/GTNewHorizons/actions/secrets", "/orgs/GTNewHorizons/actions/variables",
+    "/repos/GTNewHorizons/GT5/actions/secrets", "/repos/GTNewHorizons/GT5/actions/variables", "/repos/GTNewHorizons/GT5/environments"]) {
+    assert.ok(read.includes(path), path);
+  }
+  assert.equal(monitor.remaining, left.core);
+  left.core = 500;
+  await scanRepo(monitor, repository);
+  assert.equal(jobs().length, 4);
+});
+
 test("org changes, app permissions, resource access and invitation classification", async () => {
   const { monitor, jobs } = setup();
   let value = false;

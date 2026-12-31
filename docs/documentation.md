@@ -3897,6 +3897,8 @@ their mentions in a single message. Disable all matching rules to silence it.
 - Four repos per minute rotate through branch protection, webhook, secret,
   variable and environment checks. At 346 repos a pass takes about 87 minutes
   before delays. The monitor reserves 500 API requests for other operations.
+  Only GitHub's `core` limit counts toward that reserve. Reading webhooks draws
+  on a separate `webhook_deliveries` limit of 500, which would always look low.
   Existing settings and permission scans also feed the relay every ten minutes.
   The first successful observation per resource is a silent baseline. A failed
   read preserves the previous snapshot. Changes reversed between scans can
